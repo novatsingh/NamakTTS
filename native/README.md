@@ -11,7 +11,7 @@ Use the [Native apps workflow](../.github/workflows/native.yml) for the complete
 3. Run `python native/build.py windows` with MinGW GCC on Windows or `python3 native/build.py mac` with Apple Clang on macOS.
 4. To build the APK, use Linux with the Android NDK, Android SDK 35, build tools 35.0.0 and JDK 17. Set ANDROID_HOME and ANDROID_NDK_HOME. Run `python3 native/build.py android`. The APK is signed with a temporary test key. The key is discarded.
 
-The sample tests check WAV duration, waveform correlation, a second speaking style and file overwrite protection. The Android emulator test launches the installed APK, taps Generate speech, verifies duration, taps Play and checks that Save is available. It does not evaluate speaker quality.
+Desktop tests check the installed version, waveform correlation and file overwrite protection. Both desktop executables and the installed Android APK synthesize all 21 scripts from [the test set](../tests/21.txt). The checks validate frame counts, 24 kHz mono PCM, peak levels and nine distinct style outputs. The Android instrumentation package is only used for testing. The UI check then launches the app, taps Generate speech, verifies duration, taps Play and checks that Save WAV is available. Naturalness requires a separate listening test.
 
 ## Recreate the compiler output
 
