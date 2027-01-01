@@ -879,7 +879,7 @@ void namak_curve(uint64_t n,uint64_t count,const uint32_t*id,const uint32_t*stre
             int up=k/2+5,down=k/2+9;
             for(int t=c-up;t<=c+down;t++){
                 if(t<first||t>=(int)n)continue;
-                float q=prominence*ramp(1.f-abs(t-c)/(t<c?up:down));
+                float q=prominence*ramp(1.f-fabsf((float)(t-c))/(t<c?up:down));
                 accent[t]=fmaxf(accent[t],q);
             }
             prev=c;
@@ -922,7 +922,7 @@ void namak_curve(uint64_t n,uint64_t count,const uint32_t*id,const uint32_t*stre
                     float envelope=focus7[(int)(1024.f*u)];
                     float voiced=ramp((harm[t*98]+3.6f)*.72f);
                     float weight=voiced*ramp((t-12)*.125f);
-                    float center=peak<0?0:ramp(1.f-abs(t-peak)*.05f);
+                    float center=peak<0?0:ramp(1.f-fabsf((float)(t-peak))*.05f);
                     float lift=envelope*(.011f*accent[t]+.005f*center);
                     float tail=ramp((t-anchor)*slope);
                     // Give a question space to rise if the model has not
@@ -939,7 +939,7 @@ void namak_curve(uint64_t n,uint64_t count,const uint32_t*id,const uint32_t*stre
                 float grain=a+(b-a)*ramp(((t-first)&7)*.125f);
                 float blend=ramp((t-12)*.125f)*ramp((t-first+3)*.13f);
                 float u=(t-first)*inv,tail=ramp((t-anchor)*slope);
-                float center=peak<0?0:ramp(1.f-abs(t-peak)*.055f);
+                float center=peak<0?0:ramp(1.f-fabsf((float)(t-peak))*.055f);
                 float lift=(accent[t]*(.94f-.34f*u)+center*.39f)*sty->stress;
                 float *h=harm+t*98,*q=noise+t*36;
                 float voice=ramp((h[0]+3.6f)*.72f);

@@ -19,3 +19,7 @@ Its data file, atlas_tts/data/front.bin, is built from dizione's tables, its hom
 CMU Pronouncing Dictionary (atlas/licenses/CMUdict.txt).
 
 The engine is compiled with Blood; its runtime's licences are in atlas/licenses/.
+
+The native distribution includes a portable build of the modified Atlas frontend
+and Blood standard library. See native/BLOOD-LICENSE, native/UNICODE-LICENSE.txt
+and native/THIRD-PARTY-NOTICES.md. Platform packages carry these files at the root.

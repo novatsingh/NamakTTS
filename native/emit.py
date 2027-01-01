@@ -1,3 +1,4 @@
+"""Generate the single-request entry point from a clean --prepare-only build."""
 from pathlib import Path
 import subprocess as sp, re
 d=Path("generated")
@@ -38,3 +39,11 @@ for p in files:
   p.write_text(s+'\ndefine i8 @synthesize() {\n  %x = call fastcc i8 @'+name+'()\n ret i8 %x\n}\n')
 sp.run(['llvm-link',*files,'-o','generated/reduced.bc'],check=True)
 sp.run(["llvm-dis","generated/reduced.bc","-o","generated/whole.ll"],check=True)
+
+# Keep the shared Namak prosody code and use the style selected by the host.
+code=Path('voice.h').read_text().split('__attribute__((target("avx2,fma"),noinline))')[0]
+code=code[:code.index('static void init6(void)')]+ 'static void init6(void){ amount6=1.f; }\n'+code[code.index('static float carry;'):]
+code=code.replace('getenv("NAMAKTTS_STYLE")','requested_style')
+for var in ['c','peak']:
+ code=code.replace(f'fabsf(t-{var})',f'fabsf((float)(t-{var}))')
+Path('native/prosody.h').write_text(code)
