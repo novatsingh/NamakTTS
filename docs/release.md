@@ -1,14 +1,7 @@
-## NamakTTS 0.8.0 for Linux x86-64
+# NamakTTS 0.8.2
 
-Download **NamakTTS-0.8.0.tar.gz** for the offline engine, English model and nine sample recordings. Use Linux x86-64-v3, glibc 2.34+ and Python 3.11 or later.
+Desktop and Linux commands accept both a positional style and `--style NAME`. An unknown style fails before a WAV is created. The voice and model data are unchanged.
 
-```sh
-tar -xzf NamakTTS-0.8.0.tar.gz
-cd NamakTTS-0.8.0
-sha256sum --check --quiet SHA256SUMS
-python3 namaktts.py examples/hello.txt first.wav
-```
+The Linux source build now verifies its Atlas snapshot and applies a reviewable patch. Regression tests cover all 21 prompts and nine delivery styles. See the repository for fresh-process timings and the Linux CLI.
 
-This release uses Namak 0.31.0, adjusts the tone of voiced phrases and fixes batches containing many empty lines. The model weights are unchanged. The new worker reproduced all 21 reference recordings exactly on the test CPU.
-
-[Benchmark results](https://github.com/novatsingh/NamakTTS/blob/v0.8.0/docs/comparison.md) · [Windows, macOS and Android packages, version 0.8.1](https://github.com/novatsingh/NamakTTS/releases/tag/v0.8.1)
+Extract the complete desktop package before opening the launcher. Android uses a temporary test key. Back up saved files before uninstalling an older preview if the signatures differ.

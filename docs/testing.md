@@ -21,7 +21,7 @@ The benchmark warms a persistent pool once and reports audio seconds divided by 
 
 ## Rebuild the worker
 
-A clean Linux checkout needs Python 3.11+, GCC, Bash, Clang 19, LLVM 19, LLD 19 and Blood 0.0.28. Put the tool executables on PATH. The build uses x86-64-v3. Run these commands from the project root.
+A clean Linux checkout needs Python 3.11+, GCC, Git, Bash, Clang 19, LLVM 19, LLD 19 and Blood 0.0.28. Put the tool executables on PATH. The build uses x86-64-v3. Run these commands from the project root.
 
 ```sh
 blood --version
@@ -42,3 +42,9 @@ python3 src/performances.py direction.wav direction.bin
 ```
 
 This extracts relative pitch, energy and voicing over 65 positions. Timing may sound unnatural when the phrases differ substantially. See the [CREMA-D terms](../NOTICE) for the bundled control table.
+
+## Reproduce the 0.8.2 checks
+
+Git is required for `git apply`, including in source archives. Preserve a copy of `bin/namaktts-worker` outside the repository before running `bash compile.sh`. Run `python3 tests/worker_parity.py /path/to/original-worker` to compare raw PCM from fresh workers. On an AMD EPYC 9V74 all 21 prompts matched after changing source preparation. The distributed Linux worker is retained to preserve its checksum.
+
+Run `python3 tests/latency.py` on Linux to repeat the [25 fresh CLI and 25 warm first-chunk measurements](latency.json). Each CLI process renders examples/hello.txt to a new file. The streaming test preloads the worker with one discarded request and drains each response before starting the next. The first chunk may include leading silence. Neither timer includes playback.

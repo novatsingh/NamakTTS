@@ -22,9 +22,17 @@ int main(int argc,char **argv){
         printf("NamakTTS %s\n",NAMAKTTS_VERSION);
         return 0;
     }
-    const char *usage="namaktts message.txt speech.wav [style]";
-    if(argc<3||argc>4){fprintf(stderr,"%s\n",usage);return 2;}
-    const char *err=speech(".",argv[1],argv[2],argc==4?argv[3]:"natural");
+    const char *usage = "namaktts message.txt speech.wav [--style NAME | NAME]";
+    const char *style = "natural";
+    if (argc == 5 && strcmp(argv[3], "--style") == 0) style = argv[4];
+    else if (argc == 4) style = argv[3];
+    else if (argc != 3) { fprintf(stderr, "%s\n", usage); return 2; }
+    const char *names[] = {"natural", "calm", "happy", "serious", "excited",
+                           "sad", "angry", "afraid", "disgusted"};
+    size_t i = 0;
+    while (i < 9 && strcmp(style, names[i]) != 0) ++i;
+    if (i == 9) { fprintf(stderr, "Unknown style: %s\n", style); return 2; }
+    const char *err = speech(".", argv[1], argv[2], style);
     if(err){fprintf(stderr,"%s\n",err);return 1;}
     printf("Saved %s\n",argv[2]);return 0;
 }

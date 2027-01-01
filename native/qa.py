@@ -3,18 +3,16 @@ import re, subprocess as sp, time, xml.etree.ElementTree as ET
 from pathlib import Path
 def adb(*args):
     return sp.check_output(['adb',*map(str,args)])
-tts=Path('namaktts.py').exists()
-pkg='org.namak.'+('namaktts' if tts else 'namakssr')
+pkg='org.namak.namaktts'
 apk=next(Path('dist').glob('*.apk'))
 print(adb('install','-r',apk))
-if tts:
-    version=Path('VERSION').read_text().strip()
-    assert 'versionName='+version in adb('shell','dumpsys','package',pkg).decode()
-    print(adb('install','-r','build/android/check/test.apk'))
-    report=adb('shell','am','instrument','-w',pkg+'.check/.SpeechTests').decode()
-    print(report,flush=True)
-    if 'NAMAK_TEST_OK' not in report:raise RuntimeError('The on-device synthesis suite failed')
-    adb('shell','am','force-stop',pkg)
+version=Path('VERSION').read_text().strip()
+assert 'versionName='+version in adb('shell','dumpsys','package',pkg).decode()
+print(adb('install','-r','build/android/check/test.apk'))
+report=adb('shell','am','instrument','-w',pkg+'.check/.SpeechTests').decode()
+print(report,flush=True)
+if 'NAMAK_TEST_OK' not in report:raise RuntimeError('The on-device synthesis suite failed')
+adb('shell','am','force-stop',pkg)
 adb('shell','am','start','-W','-n',pkg+'/.MainActivity')
 def press(node):
     x,y,r,b=map(int,re.findall('[0-9]+',node.get('bounds')))
@@ -49,10 +47,10 @@ def wait(label,tap=False):
     print(tree[-3500:])
     raise RuntimeError('UI did not show '+label)
 try:
-    wait('Generate speech' if tts else 'Transcribe sample',True)
-    wait('4.6 seconds' if tts else Path('examples/train.txt').read_text().strip())
-    if tts:wait('Play speech',True)
-    wait('Save WAV' if tts else 'Save transcript')
+    wait('Generate speech',True)
+    wait('4.6 seconds')
+    wait('Play speech',True)
+    wait('Save WAV')
     Path('preview.png').write_bytes(adb('exec-out','screencap','-p'))
 finally:
     print(adb('logcat','-b','crash','-d').decode()[-2500:])

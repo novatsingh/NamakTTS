@@ -279,7 +279,8 @@ def main():
     a.add_argument('--sentences',action='store_true',help='Use fine-grained Namak segmentation instead of paragraph context')
     a.add_argument('--lines',action='store_true',help='One request per nonempty line, preserving paragraph context')
     a.add_argument('--avx2',action='store_true')
-    a.add_argument('--style',choices=STYLES,default='natural')
+    a.add_argument('delivery', nargs='?', choices=STYLES, help='Positional alias for --style')
+    a.add_argument('--style', choices=STYLES)
     a.add_argument('--dictionary',type=Path,help='Replacement JSON pronunciation dictionary')
     a.add_argument('--dry',action='store_true',help='Disable added inhalation sounds')
     a.add_argument('--literal',action='store_true',help='Disable automatic emotional cues')
@@ -288,6 +289,9 @@ def main():
     a.add_argument('--take',type=Path,help='Relative pitch and energy file made with src/performances.py')
     a.add_argument('--strength',type=float,default=1.,help='Performance transfer strength, 0 to 1.5')
     x=a.parse_args()
+    if x.style and x.delivery:
+        a.error('Specify a style only once')
+    x.style = x.style or x.delivery or 'natural'
     if not 1 <= x.jobs <= 16:a.error('--jobs must be between 1 and 16')
     if not x.text.is_file():a.error('Expected an existing UTF-8 text file')
     if not sys.platform.startswith('linux') or os.uname().machine!='x86_64':a.error('The included worker requires Linux x86-64-v3')

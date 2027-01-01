@@ -1,0 +1,687 @@
+--- a/cpu/fft.blood
++++ b/cpu/fft.blood
+@@ -1,3 +1,4 @@
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
+ /// Fourier transforms of real signals, by Apple's vDSP.
+ namespace voca
+ 
+@@ -5,6 +6,16 @@
+ @repr(transparent) @derive(Copy) pub struct Plan { priv raw: u64 }
+ 
+ pub shareable extern service Dsp {
++    fn grid7(@ptr re: [f32], @ptr im: [f32], @ptr mut size: [f32], @ptr mut c: [f32], @ptr mut s: [f32]) -> u64 = "namaktts_grid7"
++    fn joint6() -> u64 = "namaktts_joint6"
++    fn ring6(fw: Plan, iv: Plan, level: f32, @ptr x: [f32], @ptr fe: [f32], @ptr fo: [f32], @ptr be: [f32], @ptr bo: [f32], @ptr az: [f32], @ptr ac: [f32], @ptr asine: [f32], @ptr bz: [f32], @ptr bc: [f32], @ptr bsine: [f32], @ptr nz: [f32], @ptr nc: [f32], @ptr ns: [f32], @ptr hiss: [f32], loud: f32, @ptr mut out: [f32]) -> u64 = "namaktts_ring6"
++    fn context(index: u64, count: u64, hint: u64) = "namak_context"
++    fn rhythm(n: u64, @ptr ids: [u32], @ptr stress: [u32], @ptr mut dur: [u32]) = "namak_rhythm"
++    fn curve(n: u64, count: u64, @ptr ids: [u32], @ptr stress: [u32], @ptr dur: [u32], @ptr mut f0: [f32], @ptr mut harmonic: [f32], @ptr mut noise: [f32]) = "namak_curve"
++    fn source3(pitch: f64, glide: f64, phase: f64, @ptr mut out: [f32]) -> f64 = "namaktts_source3"
++    fn noise3(plan: Plan, level: f32, @ptr sz: [f32], @ptr cs: [f32], @ptr sn: [f32], @ptr hiss: [f32], @ptr be: [f32], @ptr bo: [f32], @ptr mut wave: [f32]) -> u64 = "namaktts_noise3"
++    fn join3(plan: Plan, @ptr re: [f32], @ptr mut im: [f32], @ptr be: [f32], @ptr bo: [f32], @ptr mut wave: [f32]) -> u64 = "namaktts_join3"
++    fn root(n: u64, share: f32, @ptr re: [f32], @ptr im: [f32], @ptr mut sizes: [f32], @ptr mut cos: [f32], @ptr mut sin: [f32]) -> u64 = "namaktts_root"
+     /// As `Matrix.narrow`: 0 where the processor has registers of eight 32-bit numbers and no 16-bit arithmetic.
+     fn narrow() -> u64 = "voca_narrow"
+     fn plan(before: Option<Plan>, length: u64, direction: i32) -> Plan = "vDSP_DFT_zrop_CreateSetup"
+@@ -50,6 +61,7 @@
+     let m = f.m
+     assert re.len() > m && im.len() > m
+     im[0] = re[m]
++    if Dsp.join3(f.inverse, re, mut im, f.back_even, f.back_odd, mut wave) == 1 { return }
+     Dsp.run(f.inverse, re, im, mut f.even, mut f.odd)
+     join_by(f.even, f.odd, f.back_even, f.back_odd, mut wave)
+ }
+--- a/cpu/layer.blood
++++ b/cpu/layer.blood
+@@ -1,3 +1,4 @@
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
+ /// One transformer layer, as the text encoder and both frame stacks use it.
+ ///
+ /// A row is a token or a frame. The rows are kept turned: one line for each channel, holding that channel's
+@@ -229,13 +230,8 @@
+     for tile in 0..(upto - from + BAND - 1) / BAND {
+         let from = from + tile * BAND
+         let rows = std.num.min(BAND, upto - from)
+-        for i in 0..rows {
+-            for j in 0..c / 4 {
+-                let sum = lanes(b.depthwise.b, j * 4)
+-                for tap in 0..7 { sum = mla(lanes(s.u, (from + i + tap) * c + j * 4), lanes(b.depthwise.w, tap * c + j * 4), sum) }
+-                sum.store_slice(mut s.y, i * c + j * 4)
+-            }
+-        }
++        assert c == 128
++        Matrix.depth3(rows, s.u[from * c..(from + rows + 6) * c], b.depthwise.w, b.depthwise.b, mut s.y[0..rows * c])
+         times(rows, b.expand, s.y, c, mut s.wide, wide)
+         gelu_all(mut s.wide[0..rows * wide])
+         times(rows, b.project, s.wide, wide, mut s.t, c)
+--- a/cpu/model.blood
++++ b/cpu/model.blood
+@@ -1,3 +1,4 @@
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
+ /// The weights of micro-voca or tiny-voca, or of a small student of theirs, read once and shared by every task.
+ namespace voca
+ 
+@@ -28,10 +29,10 @@
+ fn Linear.packed(move l: Linear, wanted: bool) -> Linear {
+     if !wanted { return l }
+     let (k, n) = (l.k, l.n)
+-    let blocks = (n + 23) / 24
+-    l.packed = Vec.filled<f32>(blocks * k * 24, 0.0)
++    let blocks = (n + 31) / 32
++    l.packed = Vec.filled<f32>(blocks * k * 32, 0.0)
+     for b in 0..blocks {
+-        for i in 0..k { for e in 0..std.num.min(24, n - b * 24) { l.packed[(b * k + i) * 24 + e] = l.w[i * n + b * 24 + e] } }
++        for i in 0..k { for e in 0..std.num.min(32, n - b * 32) { l.packed[(b * k + i) * 32 + e] = l.w[i * n + b * 32 + e] } }
+     }
+     l
+ }
+@@ -221,7 +222,7 @@
+     let (norm1, norm2) = (r.norm(all, p), r.norm(all, p))
+     let duration = r.linear(all, 2, p)
+     let student = Student {
+-        first: r.linear(all, c, c), second: r.plain(all, c, c), place: r.plain(all, c, 6),
++        first: r.linear(all, c, c), second: r.plain(all, c, c).packed(r.packs), place: r.plain(all, c, 6),
+         steps: [Step { near: r.linear(all, c, 7), norm: r.norm(all, c), up: r.linear(all, ff, c), down: r.linear(all, c, ff) } for _ in 0..steps],
+         norm: r.norm(all, c), out: r.linear(all, 2 * (HARMONIC + HISS + 1), c), ff,
+     }
+--- a/cpu/package.blood
++++ b/cpu/package.blood
+@@ -2,7 +2,7 @@
+     name: "voca"
+     entry: "voca.main"
+     ffi: Ffi {
+-        symbols: ["cblas_sgemm", "BLASSetThreading", "voca_mul16", "voca_mul32", "voca_narrow", "vDSP_DFT_zrop_CreateSetup", "vDSP_DFT_Execute"]
++        symbols: ["cblas_sgemm", "BLASSetThreading", "voca_mul16", "voca_mul32", "voca_narrow", "namaktts_setup", "namaktts_put", "namaktts_end", "namaktts_root", "namaktts_ring6", "namaktts_joint6", "namaktts_grid7", "namak_context", "namak_curve", "namak_rhythm", "namaktts_depth3", "namaktts_frames8", "namaktts_source3", "namaktts_join3", "namaktts_noise3", "vDSP_DFT_zrop_CreateSetup", "vDSP_DFT_Execute"]
+         macos: Link { c_sources: ["matrix.c"], frameworks: ["Accelerate"] }
+         linux: Link { c_sources: ["x86.c"], libs: ["m"] }
+     }
+--- a/cpu/product.blood
++++ b/cpu/product.blood
+@@ -1,3 +1,5 @@
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
+ /// Matrix products on the processor's matrix unit: this one in 16-bit numbers, and Apple's in 32.
+ namespace voca
+ 
+@@ -6,11 +8,16 @@
+ 
+ /// The kernel in `matrix.c`.
+ pub shareable extern service Matrix {
++    fn frames8(rows: u64, @ptr x: [f32], @ptr w: [f32], @ptr b: [f32], @ptr mut out: [f32]) -> u64 = "namaktts_frames8"
++    fn depth3(rows: u64, @ptr a: [f32], @ptr w: [f32], @ptr b: [f32], @ptr mut out: [f32]) = "namaktts_depth3"
++    fn bulk() -> u64 = "namaktts_setup"
++    fn put(@ptr sound: [f32], n: u64) = "namaktts_put"
++    fn finish() = "namaktts_end"
+     /// Whether this processor works in 16-bit numbers itself. Where it does not, the text is worked out in 32
+     /// bits, which is then the faster way; the frames' products still take 16-bit numbers in and out.
+     fn narrow() -> u64 = "voca_narrow"
+     /// The 32-bit product where there is no Accelerate, with the weights also as `Linear.packed` has them.
+-    fn mul32(rows: u64, n: u64, k: u64, @ptr a: [f32], a_step: u64, @ptr w: [f32], @ptr packed: [f32], @ptr bias: [f32], @ptr mut out: [f32], out_step: u64) = "voca_mul32"
++    fn mul32(rows: u64, n: u64, k: u64, @ptr a: [f32], a_step: u64, @ptr w: [f32], @ptr packed: [f32], @ptr bias: [f32], @ptr mut out: [f32], out_step: u64, relu: u64) = "voca_mul32"
+     fn mul16(@ptr a: [f16], a_step: u64, k: u64, taps: u64, @ptr w: [f16], w_step: u64, @ptr bias: Option<[f16]>, n: u64, @ptr mut out: [f16], out_step: u64, turned: u64, blocks: u64) = "voca_mul16"
+ }
+ 
+@@ -39,10 +46,15 @@
+ 
+ /// `out = a * by.w + by.b` in 32-bit numbers, for `rows` rows of `by.k` inputs and `by.n` results, all in rows.
+ fn times(rows: u64, by: Linear, a: [f32], a_step: u64, mut out: [f32], out_step: u64) needs { Blas, Matrix } {
++    times_inner(rows, by, a, a_step, mut out, out_step, 0)
++}
++
++fn times_inner(rows: u64, by: Linear, a: [f32], a_step: u64, mut out: [f32], out_step: u64, relu: u64) needs { Blas, Matrix } {
++    if rows == 0 { return }
+     let (n, k) = (by.n, by.k)
+     assert a.len() >= (rows - 1) * a_step + k && by.w.len() >= k * n && out.len() >= (rows - 1) * out_step + n && by.b.len() >= n
+     if by.packed.len() > 0 {
+-        Matrix.mul32(rows, n, k, a, a_step, by.w, by.packed, by.b, mut out, out_step)
++        Matrix.mul32(rows, n, k, a, a_step, by.w, by.packed, by.b, mut out, out_step, relu)
+         return
+     }
+     for r in 0..rows { copy(by.b[0..n], mut out[r * out_step..]) }
+--- a/cpu/sound.blood
++++ b/cpu/sound.blood
+@@ -1,3 +1,4 @@
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
+ /// Frames to sound: a pulse train at the pitch and noise, each shaped by its frame's filter, 256 samples a frame.
+ namespace voca
+ 
+@@ -118,15 +119,28 @@
+ }
+ 
+ /// The logarithm of a frame's pitch in Hz, kept between 50 and 600 Hz, from what the prosody stack gives.
+-fn tone(pitch: f32) -> f64 { std.num.clamp(200.0 * pitch.exp(), 50.0, 600.0).to_f64().ln() }
++fn tone(pitch: f32) -> f64 { std.num.clamp(pitch.to_f64(), -1.3862943611198906, 1.0986122886681098) }
+ 
+ /// One frame of the pulse train: every harmonic of the pitch below `TOP` at equal strength, with unit power. The
+ /// pitch glides from this frame's to the next one's.
+-fn Sound.draw(mut s: Sound, f: Frames, n: u64, frame: u64) {
++fn Sound.draw(mut s: Sound, f: Frames, n: u64, frame: u64) needs { Dsp } {
+     let from = tone(f.prosody[frame])
+     let glide = ((tone(f.prosody[std.num.min(frame + 1, n - 1)]) - from) / HOP.to_f64()).exp()
+     let at = FRONT + frame * HOP
+-    s.phase = if s.wide { pulses8(from.exp(), glide, s.phase, mut s.pulses[at..at + HOP]) } else { pulses(from.exp(), glide, s.phase, mut s.pulses[at..at + HOP]) }
++    let hz = 200.0 * from.exp()
++    let skip7 = frame >= 12 && frame + 3 < n
++    if skip7 {
++        for q in frame - 1..frame + 3 {
++            if f.harmonic[q * HARMONIC] >= -4.95 || f.harmonic[(q + 1) * HARMONIC] >= -4.95 || f.harmonic[q * HARMONIC + 96] >= -4.0 || f.harmonic[q * HARMONIC + 97] >= -4.0 || f.noise[q * HISS] >= -5.35 || f.noise[q * HISS + NOISE] >= -4.0 { skip7 = false
++                break
++            }
++        }
++    }
++    let pos = Dsp.source3(if skip7 { -hz } else { hz }, glide, s.phase, mut s.pulses[at..at + HOP])
++    if pos >= 0.0 { s.phase = pos
++        return
++    }
++    s.phase = if s.wide { pulses8(hz, glide, s.phase, mut s.pulses[at..at + HOP]) } else { pulses(hz, glide, s.phase, mut s.pulses[at..at + HOP]) }
+ }
+ 
+ /// Fills `out` with pulses whose pitch starts at `start` Hz and grows by `glide` each sample, from the place
+@@ -320,6 +334,7 @@
+ /// Makes `to` the root of the filter `h`, one frame's `causal` and `anti` numbers.
+ fn Root.of(mut to: Root, mut fft: Fft, h: [f32], causal: u64, anti: u64, share: f32, mut x: [f32], mut at: Spectrum, wide: bool) needs { Dsp } {
+     spectrum(mut fft, h, causal, anti, mut x, mut at)
++    if Dsp.root(fft.m + 4, share, at.re, at.im, mut to.size, mut to.cos, mut to.sin) == 1 { return }
+     rooted(at.re, at.im, fft.m + 4, share, mut to.size, mut to.cos, mut to.sin, wide)
+ }
+ 
+@@ -352,6 +367,10 @@
+         let frame = sub / 2
+         // In the last frame there is no next one, and the filter stays.
+         let after = std.num.min(frame + 1, n - 1)
++        if (!merged || (f.noise[frame * HISS] < -5.35 && f.noise[frame * HISS + NOISE] < -4.0)) && f.harmonic[frame * wide] < -4.95 && f.harmonic[after * wide] < -4.95 && f.harmonic[frame * wide + 96 + sub % 2] < -4.0 {
++            s.harmonic += 1
++            continue
++        }
+         if s.filtered != frame {
+             if s.filtered == std.u64.MAX || s.filtered + 1 != frame {
+                 s.filters[frame % 2].of(mut s.big, f.harmonic[frame * wide..], CAUSAL, ANTI, 0.5, mut s.x, mut s.spectrum, s.wide)
+@@ -362,6 +381,31 @@
+             s.filtered = frame
+         }
+         // Each half frame has its own loudness. The second half's filter lies halfway to the next frame's.
++        if j >= 2 * s.first + 3 {
++            let loud6: f32 = -1.0
++            let window6: u64 = 0
++            if merged {
++                if s.hissed != frame {
++                    spectrum(mut s.small, f.noise[frame * HISS..], NOISE, 0, mut s.x[0..256], mut s.spectrum)
++                    if Dsp.grid7(s.spectrum.re, s.spectrum.im, mut s.soft.size, mut s.soft.cos, mut s.soft.sin) == 0 {
++                        s.soft.of(mut s.big, f.noise[frame * HISS..], NOISE, 0, 1.0, mut s.x, mut s.spectrum, s.wide)
++                    }
++                    s.hissed = frame
++                }
++                let lo6 = std.num.min(2 * j - 1, 4 * n - 1)
++                let hi6 = std.num.min(2 * j, 4 * n - 1)
++                let a6 = f.noise[lo6 / 4 * HISS + NOISE + lo6 % 4]
++                let b6 = f.noise[hi6 / 4 * HISS + NOISE + hi6 % 4]
++                loud6 = (0.5 * (a6 + b6)).exp()
++                window6 = j % s.period * 520
++            }
++            let aa = frame % 2
++            let bb = if sub % 2 == 0 { aa } else { after % 2 }
++            if Dsp.ring6(s.big.forward, s.big.inverse, f.harmonic[frame * wide + CAUSAL + ANTI + sub % 2].exp(), s.pulses[j * 128..j * 128 + 512], s.big.fore_even, s.big.fore_odd, s.big.back_even, s.big.back_odd, s.filters[aa].size, s.filters[aa].cos, s.filters[aa].sin, s.filters[bb].size, s.filters[bb].cos, s.filters[bb].sin, s.soft.size, s.soft.cos, s.soft.sin, s.hiss[window6..], loud6, mut s.wave[j * 128..j * 128 + 512]) == 1 {
++                s.harmonic += 1
++                continue
++            }
++        }
+         between(s.filters[frame % 2], s.filters[(if sub % 2 == 0 { frame } else { after }) % 2], f.harmonic[frame * wide + CAUSAL + ANTI + sub % 2], mut s.gain_re[0..260], mut s.gain_im[0..260], s.wide)
+         s.big.windowed(s.pulses[j * 128..j * 128 + 512], mut s.pulse_re, mut s.pulse_im)
+         filtered(s.gain_re[0..260], s.gain_im[0..260], s.pulse_re[0..260], s.pulse_im[0..260], mut s.re[0..260], mut s.im[0..260])
+@@ -388,16 +432,23 @@
+         let j = s.noise
+         let sub = std.num.min(j, 4 * n - 1)
+         let frame = sub / 4
++        if f.noise[frame * wide] < -5.35 && f.noise[frame * wide + 32 + sub % 4] < -4.0 {
++            s.noise += 1
++            continue
++        }
+         if s.hissed != frame {
+             s.soft.of(mut s.small, f.noise[frame * wide..], NOISE, 0, 1.0, mut s.x[0..256], mut s.spectrum, s.wide)
+             s.hissed = frame
+         }
+         // The frame's four windows differ only in loudness.
+-        within(s.soft, f.noise[frame * wide + NOISE + sub % 4], mut s.gain_re[0..132], mut s.gain_im[0..132], s.wide)
+         let window = j % s.period * 264
+         let at = FRONT - 128 + j * 64
+-        filtered(s.gain_re[0..132], s.gain_im[0..132], s.hiss[window..window + 132], s.hiss[window + 132..window + 264], mut s.re[0..132], mut s.im[0..132])
+-        Sound.lay(mut s.small, s.re, mut s.im, mut s.x, mut s.wave[at..at + 256], j - 4 * s.first, 64)
++        let fast = j >= 4 * s.first + 3 && Dsp.noise3(s.small.inverse, f.noise[frame * wide + NOISE + sub % 4].exp(), s.soft.size, s.soft.cos, s.soft.sin, s.hiss[window..window + 264], s.small.back_even, s.small.back_odd, mut s.wave[at..at + 256]) == 1
++        if !fast {
++            within(s.soft, f.noise[frame * wide + NOISE + sub % 4], mut s.gain_re[0..132], mut s.gain_im[0..132], s.wide)
++            filtered(s.gain_re[0..132], s.gain_im[0..132], s.hiss[window..window + 132], s.hiss[window + 132..window + 264], mut s.re[0..132], mut s.im[0..132])
++            Sound.lay(mut s.small, s.re, mut s.im, mut s.x, mut s.wave[at..at + 256], j - 4 * s.first, 64)
++        }
+         s.noise += 1
+     }
+ }
+--- a/cpu/speak.blood
++++ b/cpu/speak.blood
+@@ -30,7 +30,7 @@
+ 
+ /// With made-up noise, as nothing here depends on which noise it is.
+ pub fn Voice.new(m: Model, exact: bool) -> Voice needs { Dsp, Matrix } {
+-    Voice.with(m, exact, if m.student is .Some(_) { STUDENT_SYNTH } else { .Exact })
++    Voice.with(m, exact, if m.student is .Some(_) && Dsp.joint6() == 1 { .Merged } else { .Exact })
+ }
+ 
+ /// The same with the way to make the sound chosen.
+@@ -68,6 +68,7 @@
+         v.total = 0
+         for d in v.durations[0..v.read] { v.total += d.to_u64() }
+     }
++    Dsp.rhythm(v.read, l.ids, l.stress, mut v.durations)
+     if v.read < n {
+         v.opening = PIECE
+         v.frames.open(m, v.encoded[0..v.read * c], v.durations[0..v.read], PIECE + ahead)
+@@ -75,6 +76,7 @@
+         v.opening = if !early || v.total <= 2 * (PIECE + ahead) { v.total } else { PIECE }
+         let _ = v.frames.run(m, v.encoded[0..n * c], v.durations[0..n], l.vowel, voice, if v.opening == v.total { std.u64.MAX } else { PIECE + ahead })
+     }
++    if v.opening == v.total { Dsp.curve(v.total, n, l.ids, l.stress, v.durations, mut v.frames.prosody, mut v.frames.harmonic, mut v.frames.noise) }
+     v.sound.start(0, v.total)
+ }
+ 
+@@ -88,9 +90,11 @@
+             v.read = v.text.reach(m, l.ids, n, mut v.encoded, mut v.durations)
+             v.total = 0
+             for d in v.durations[0..n] { v.total += d.to_u64() }
++            Dsp.rhythm(v.read, l.ids, l.stress, mut v.durations)
+             v.sound.grow(known, v.total)
+         }
+         let _ = v.frames.rest(m, v.encoded[0..n * m.size.c], v.durations[0..n], l.vowel, voice)
++        Dsp.curve(v.total, n, l.ids, l.stress, v.durations, mut v.frames.prosody, mut v.frames.harmonic, mut v.frames.noise)
+         v.opening = v.total
+     }
+     let upto = std.num.min(upto, v.total)
+--- a/cpu/student.blood
++++ b/cpu/student.blood
+@@ -1,3 +1,4 @@
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
+ /// The student's frame side: token states and durations to each frame's pitch and filters, two frames at a time
+ /// and with no attention, so a pair of frames only sees the few pairs either side of it.
+ namespace voca
+@@ -77,10 +78,12 @@
+     for tile in 0..(n - first + GROUP - 1) / GROUP {
+         let from = first + tile * GROUP
+         let rows = std.num.min(GROUP, n - from)
+-        for i in 0..rows { near_row(s.u[(from + i) * c..(from + i + 7) * c], by.near.w, by.near.b, mut s.y[i * c..(i + 1) * c]) }
+-        norm_rows(s.y[0..rows * c], by.norm, mut s.t)
+-        times(rows, by.up, s.t, c, mut s.wide, wide)
+-        relu_all(mut s.wide[0..rows * wide])
++        assert c == 128
++        Matrix.depth3(rows, s.u[from * c..(from + rows + 6) * c], by.near.w, by.near.b, mut s.y[0..rows * c])
++        if Matrix.frames8(rows, s.y[0..rows * c], by.norm.w, by.norm.b, mut s.t) == 0 {
++            norm_rows(s.y[0..rows * c], by.norm, mut s.t)
++        }
++        times_inner(rows, by.up, s.t, c, mut s.wide, wide, 1)
+         times(rows, by.down, s.wide, wide, mut s.y, c)
+         add(s.y[0..rows * c], mut s.x[from * c..])
+     }
+@@ -117,13 +120,14 @@
+     for i in 0..tokens {
+         let d = durations[i].to_u64()
+         assert n + d <= MOST_FRAMES
++        let duration_code = d.to_f64().log1p().to_f32() / 4.0
+         for o in 0..d {
+             f.owner[n + o] = i.to_u32()
+             // How far through its token the frame is, how far from its end, and how long the token is.
+             let along = (o.to_f32() + 0.5) / d.to_f32()
+             f.told[3 * (n + o)] = along
+             f.told[3 * (n + o) + 1] = 1.0 - along
+-            f.told[3 * (n + o) + 2] = d.to_f64().log1p().to_f32() / 4.0
++            f.told[3 * (n + o) + 2] = duration_code
+         }
+         n += d
+     }
+--- a/cpu/x86.c
++++ b/cpu/x86.c
+@@ -1,3 +1,4 @@
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
+ // What the Mac gets from its matrix unit and from Accelerate, for x86-64 with AVX2, FMA and F16C: the 16-bit
+ // matrix product, the 32-bit one, and the real transforms. Same names and contracts, so the Blood side is the
+ // same on both. Nothing here uses AVX-512.
+@@ -246,9 +247,11 @@
+ 
+ // c = alpha * a * b + beta * c for matrices in rows, as BLAS has it. Only what the package calls: `b` as it is
+ // or turned, `a` as it is. The weights of 24 results at a time are put side by side for `block`.
++static int namak_blas3(int,int,int,int,const float*,int,const float*,int,float*,int,int);
+ AVX2 void cblas_sgemm(int order, int turn_a, int turn_b, int m, int n, int k, float alpha, const float *a, int lda,
+                       const float *b, int ldb, float beta, float *c, int ldc) {
+     if (order != 101 || turn_a != 111) abort();
++    if(alpha==1 && (beta==0 || beta==1) && namak_blas3(turn_b,m,n,k,a,lda,b,ldb,c,ldc,beta==1))return;
+     static __thread float *kept;
+     static __thread size_t size;
+     float *pack = room(&kept, &size, (size_t)k * 24);
+@@ -262,19 +265,7 @@
+     }
+ }
+ 
+-// out = a * w + bias for `m` rows of `k` inputs and `n` results, in rows. `w` is `k` rows of `n` weights, and
+-// `packed` the same weights as `block` reads them, laid out once when the model was read: for each 24 results,
+-// `k` rows of 24, the last ones filled up with zeros.
+-AVX2 void voca_mul32(uint64_t m, uint64_t n, uint64_t k, const float *a, uint64_t lda, const float *w, const float *packed,
+-                     const float *bias, float *out, uint64_t ldc) {
+-    for (uint64_t r = 0; r < m; r++) memcpy(out + r * ldc, bias, n * sizeof(float));
+-    if (n % 8 == 0 && k % 8 == 0 && k >= 64 && mostly_zero(a, (int)lda, (int)m, (int)k)) {
+-        sparse((int)m, (int)n, (int)k, a, (int)lda, w, (int)n, out, (int)ldc);
+-        return;
+-    }
+-    for (uint64_t j = 0; j < n; j += 24)
+-        block(packed + j * k, (int)k, n - j < 24 ? (int)(n - j) : 24, a, (int)lda, (int)m, 1.0f, out + j, (int)ldc);
+-}
++@@NAMAK_VOICE@@
+ 
+ // A 64-bit number to the nearest 16-bit one. The compiler calls this for every 16-bit constant each time it is
+ // used, and its library's version takes a hundred steps; this one takes a few, with the same rounding.
+@@ -369,7 +360,7 @@
+ // One stage, from `x` to `y`: the numbers a, b, c, d a quarter of the array apart become a + b + c + d,
+ // (a - ib - c + id) turned once, (a - b + c - d) turned twice and (a + ib - c - id) turned three times, written
+ // one after another in runs of `run`. With the runs growing fourfold from 1 that is the transform, in order.
+-AVX2 static void four(const Plan *p, int run, const float *xr, const float *xi, float *yr, float *yi) {
++AVX2 static inline __attribute__((always_inline)) void four(const Plan *p, int run, const float *xr, const float *xi, float *yr, float *yi) {
+     const int quarter = p->m / 4, step = run < 8 ? 8 : run, t = run == 4;
+     // Backward, i becomes -i.
+     const __m256 flip = p->forward ? _mm256_setzero_ps() : _mm256_set1_ps(-0.0f);
+@@ -414,16 +405,15 @@
+ 
+ // All the stages, from `xr` and `xi` to `out_re` and `out_im`, through the plan's arrays in between, the
+ // first of them into pair `to`. Where `m` is not a power of four, a last stage takes the numbers two by two.
+-AVX2 static void stages(const Plan *p, const float *xr, const float *xi, float *out_re, float *out_im, int to) {
++AVX2 static void narrow_fft(const Plan *p, const float *xr, const float *xi, float *out_re, float *out_im, int to) {
+     const int m = p->m, half = m / 2;
+-    int run = 1;
+-    for (; 4 * run <= m; run *= 4, to ^= 1) {
+-        const int last = 4 * run == m;
+-        float *yr = last ? out_re : p->re[to], *yi = last ? out_im : p->im[to];
+-        four(p, run, xr, xi, yr, yi);
+-        xr = yr; xi = yi;
+-    }
+-    if (run == m) return;
++    // The voice loads exactly 128- and 256-point complex plans.
++    four(p,1,xr,xi,p->re[to],p->im[to]);
++    four(p,4,p->re[to],p->im[to],p->re[to^1],p->im[to^1]);
++    four(p,16,p->re[to^1],p->im[to^1],p->re[to],p->im[to]);
++    xr=p->re[to];xi=p->im[to];
++    if(m==256){four(p,64,xr,xi,out_re,out_im);return;}
++    if(m!=128)abort();
+     for (int q = 0; q < half; q += 8) {
+         const __m256 ar = _mm256_loadu_ps(xr + q), ai = _mm256_loadu_ps(xi + q), br = _mm256_loadu_ps(xr + q + half), bi = _mm256_loadu_ps(xi + q + half);
+         _mm256_storeu_ps(out_re + q, _mm256_add_ps(ar, br)); _mm256_storeu_ps(out_re + q + half, _mm256_sub_ps(ar, br));
+@@ -431,8 +421,178 @@
+     }
+ }
+ 
++
++#define WIDE __attribute__((target("avx512f,avx512dq,fma")))
++WIDE static inline void namak_deal(int run, __m512 a, __m512 b, __m512 c, __m512 d, float *to) {
++    if (run == 1) {
++        const __m512 ab = _mm512_unpacklo_ps(a, b), ab2 = _mm512_unpackhi_ps(a, b), cd = _mm512_unpacklo_ps(c, d), cd2 = _mm512_unpackhi_ps(c, d);
++        a = _mm512_shuffle_ps(ab, cd, 0x44); b = _mm512_shuffle_ps(ab, cd, 0xEE);
++        c = _mm512_shuffle_ps(ab2, cd2, 0x44); d = _mm512_shuffle_ps(ab2, cd2, 0xEE);
++    }
++    __m512 ab0 = _mm512_shuffle_f32x4(a,b,0x44), ab1 = _mm512_shuffle_f32x4(a,b,0xee);
++    __m512 cd0 = _mm512_shuffle_f32x4(c,d,0x44), cd1 = _mm512_shuffle_f32x4(c,d,0xee);
++    _mm512_storeu_ps(to,    _mm512_shuffle_f32x4(ab0,cd0,0x88));
++    _mm512_storeu_ps(to+16, _mm512_shuffle_f32x4(ab0,cd0,0xdd));
++    _mm512_storeu_ps(to+32, _mm512_shuffle_f32x4(ab1,cd1,0x88));
++    _mm512_storeu_ps(to+48, _mm512_shuffle_f32x4(ab1,cd1,0xdd));
++}
++
++// One stage, from `x` to `y`: the numbers a, b, c, d a quarter of the array apart become a + b + c + d,
++// (a - ib - c + id) turned once, (a - b + c - d) turned twice and (a + ib - c - id) turned three times, written
++// one after another in runs of `run`. With the runs growing fourfold from 1 that is the transform, in order.
++WIDE static inline __attribute__((always_inline)) void namak_four(const Plan *p, int points, int run, const float *xr, const float *xi, float *yr, float *yi) {
++    const int quarter = points / 4, step = run < 8 ? 16 : run, t = run == 4;
++    // Backward, i becomes -i.
++    const __m512 flip = p->forward ? _mm512_setzero_ps() : _mm512_set1_ps(-0.0f);
++    for (int at = 0; at < quarter; at += step) {
++        __m512 c1, s1, c2, s2, c3, s3;
++        if (run < 8) {
++            c1 = _mm512_loadu_ps(p->near_cos[t][0] + at); s1 = _mm512_loadu_ps(p->near_sin[t][0] + at);
++            c2 = _mm512_loadu_ps(p->near_cos[t][1] + at); s2 = _mm512_loadu_ps(p->near_sin[t][1] + at);
++            c3 = _mm512_loadu_ps(p->near_cos[t][2] + at); s3 = _mm512_loadu_ps(p->near_sin[t][2] + at);
++        } else {
++            c1 = _mm512_set1_ps(*(p->cos + at)); s1 = _mm512_set1_ps(*(p->sin + at));
++            c2 = _mm512_set1_ps(*(p->cos + 2 * at)); s2 = _mm512_set1_ps(*(p->sin + 2 * at));
++            c3 = _mm512_set1_ps(*(p->cos + 3 * at)); s3 = _mm512_set1_ps(*(p->sin + 3 * at));
++        }
++        for (int q = at; q < at + step; q += 16) {
++            const __m512 ar = _mm512_loadu_ps(xr + q), ai = _mm512_loadu_ps(xi + q);
++            const __m512 br = _mm512_loadu_ps(xr + q + quarter), bi = _mm512_loadu_ps(xi + q + quarter);
++            const __m512 cr = _mm512_loadu_ps(xr + q + 2 * quarter), ci = _mm512_loadu_ps(xi + q + 2 * quarter);
++            const __m512 dr = _mm512_loadu_ps(xr + q + 3 * quarter), di = _mm512_loadu_ps(xi + q + 3 * quarter);
++            const __m512 acr = _mm512_add_ps(ar, cr), aci = _mm512_add_ps(ai, ci), bdr = _mm512_add_ps(br, dr), bdi = _mm512_add_ps(bi, di);
++            const __m512 er = _mm512_sub_ps(ar, cr), ei = _mm512_sub_ps(ai, ci);
++            // i (b - d).
++            const __m512 fr = _mm512_xor_ps(_mm512_sub_ps(di, bi), flip), fi = _mm512_xor_ps(_mm512_sub_ps(br, dr), flip);
++            const __m512 gr = _mm512_sub_ps(acr, bdr), gi = _mm512_sub_ps(aci, bdi);
++            const __m512 hr = _mm512_sub_ps(er, fr), hi = _mm512_sub_ps(ei, fi), kr = _mm512_add_ps(er, fr), ki = _mm512_add_ps(ei, fi);
++            // Each times cos - i sin.
++            const __m512 r0 = _mm512_add_ps(acr, bdr), i0 = _mm512_add_ps(aci, bdi);
++            if (run==64){
++                float *tr=yr+q,*ti=yi+q;
++                _mm512_storeu_ps(tr,r0);_mm512_storeu_ps(ti,i0);
++                _mm512_storeu_ps(tr+64,hr);_mm512_storeu_ps(ti+64,hi);
++                _mm512_storeu_ps(tr+128,gr);_mm512_storeu_ps(ti+128,gi);
++                _mm512_storeu_ps(tr+192,kr);_mm512_storeu_ps(ti+192,ki);
++                continue;
++            }
++            const __m512 r1 = _mm512_fmadd_ps(hr, c1, _mm512_mul_ps(hi, s1)), i1 = _mm512_fmsub_ps(hi, c1, _mm512_mul_ps(hr, s1));
++            const __m512 r2 = _mm512_fmadd_ps(gr, c2, _mm512_mul_ps(gi, s2)), i2 = _mm512_fmsub_ps(gi, c2, _mm512_mul_ps(gr, s2));
++            const __m512 r3 = _mm512_fmadd_ps(kr, c3, _mm512_mul_ps(ki, s3)), i3 = _mm512_fmsub_ps(ki, c3, _mm512_mul_ps(kr, s3));
++            if (run < 8) {
++                namak_deal(run, r0, r1, r2, r3, yr + 4 * q);
++                namak_deal(run, i0, i1, i2, i3, yi + 4 * q);
++            } else {
++                float *tr = yr + 3 * at + q, *ti = yi + 3 * at + q;
++                _mm512_storeu_ps(tr, r0); _mm512_storeu_ps(tr + run, r1); _mm512_storeu_ps(tr + 2 * run, r2); _mm512_storeu_ps(tr + 3 * run, r3);
++                _mm512_storeu_ps(ti, i0); _mm512_storeu_ps(ti + run, i1); _mm512_storeu_ps(ti + 2 * run, i2); _mm512_storeu_ps(ti + 3 * run, i3);
++            }
++        }
++    }
++}
++
++// All the stages, from `xr` and `xi` to `out_re` and `out_im`, through the plan's arrays in between, the
++// first of them into pair `to`. Where `m` is not a power of four, a last stage takes the numbers two by two.
++WIDE static void namak_fft128(const Plan *p, const float *xr, const float *xi, float *out_re, float *out_im, int to) {
++    const int m = 128, half = m / 2;
++    // The voice loads exactly 128- and 256-point complex plans.
++    namak_four(p,128,1,xr,xi,p->re[to],p->im[to]);
++    namak_four(p,128,4,p->re[to],p->im[to],p->re[to^1],p->im[to^1]);
++    namak_four(p,128,16,p->re[to^1],p->im[to^1],p->re[to],p->im[to]);
++    xr=p->re[to];xi=p->im[to];
++    if(m==256){namak_four(p,128,64,xr,xi,out_re,out_im);return;}
++    if(m!=128)abort();
++    for (int q = 0; q < half; q += 16) {
++        const __m512 ar = _mm512_loadu_ps(xr + q), ai = _mm512_loadu_ps(xi + q), br = _mm512_loadu_ps(xr + q + half), bi = _mm512_loadu_ps(xi + q + half);
++        _mm512_storeu_ps(out_re + q, _mm512_add_ps(ar, br)); _mm512_storeu_ps(out_re + q + half, _mm512_sub_ps(ar, br));
++        _mm512_storeu_ps(out_im + q, _mm512_add_ps(ai, bi)); _mm512_storeu_ps(out_im + q + half, _mm512_sub_ps(ai, bi));
++    }
++}
++
++WIDE static void namak_fft256(const Plan *p, const float *xr, const float *xi, float *out_re, float *out_im, int to) {
++    const int m = 256, half = m / 2;
++    // The voice loads exactly 128- and 256-point complex plans.
++    namak_four(p,256,1,xr,xi,p->re[to],p->im[to]);
++    namak_four(p,256,4,p->re[to],p->im[to],p->re[to^1],p->im[to^1]);
++    namak_four(p,256,16,p->re[to^1],p->im[to^1],p->re[to],p->im[to]);
++    xr=p->re[to];xi=p->im[to];
++    if(m==256){namak_four(p,256,64,xr,xi,out_re,out_im);return;}
++    if(m!=128)abort();
++    for (int q = 0; q < half; q += 16) {
++        const __m512 ar = _mm512_loadu_ps(xr + q), ai = _mm512_loadu_ps(xi + q), br = _mm512_loadu_ps(xr + q + half), bi = _mm512_loadu_ps(xi + q + half);
++        _mm512_storeu_ps(out_re + q, _mm512_add_ps(ar, br)); _mm512_storeu_ps(out_re + q + half, _mm512_sub_ps(ar, br));
++        _mm512_storeu_ps(out_im + q, _mm512_add_ps(ai, bi)); _mm512_storeu_ps(out_im + q + half, _mm512_sub_ps(ai, bi));
++    }
++}
++
++
++AVX2 static inline void stages(const Plan *p,const float*xr,const float*xi,float*yr,float*yi,int to){
++    if(namak_width() && __builtin_cpu_supports("avx512dq")){
++        if(p->m==128)namak_fft128(p,xr,xi,yr,yi,to);
++        else namak_fft256(p,xr,xi,yr,yi,to);
++    }else narrow_fft(p,xr,xi,yr,yi,to);
++}
++
++#define REV(x,y) _mm512_permutexvar_ps(y,x)
++#define PASS(p,a,b,c,d,idx) do{if((p)->m==128)namak_fft128(p,a,b,c,d,idx);else namak_fft256(p,a,b,c,d,idx);}while(0)
++WIDE static inline __attribute__((always_inline)) void namak_real(const void *plan, const float *in_re, const float *in_im, float *out_re, float *out_im) {
++    const Plan *p = plan;
++    const int m = p->m;
++    const __m512i back = _mm512_setr_epi32(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
++    const __m512 minus = _mm512_set1_ps(-0.0f);
++    if (p->forward) {
++        // The even samples and i times the odd ones, as one complex signal of half the length. With E and O the
++        // spectra of the two, its spectrum is Z[k] = E[k] + i O[k], and that of the whole is E[k] + w^k O[k].
++        float *re = p->re[1], *im = p->im[1];
++        // It ends in the second pair of arrays, so the stage before the last must write the first pair: with
++        // an odd number of stages the first one writes the second.
++        PASS(p, in_re, in_im, re, im, (__builtin_ctz(m) + 1) / 2 & 1);
++        out_re[0] = 2 * (re[0] + im[0]);
++        out_im[0] = 2 * (re[0] - im[0]);
++        // Z[k] and the conjugate of Z[m - k] give part k and, mirrored, part m - k: eight k upwards with the
++        // eight they mirror, which run downwards. The middle part is written from both sides.
++        for (int k = 1; k < m / 2; k += 16) {
++            const __m512 ar = _mm512_loadu_ps(re + k), ai = _mm512_loadu_ps(im + k);
++            const __m512 br = REV(_mm512_loadu_ps(re + m - k - 15), back);
++            const __m512 bi = _mm512_xor_ps(REV(_mm512_loadu_ps(im + m - k - 15), back), minus);
++            const __m512 sr = _mm512_add_ps(ar, br), si = _mm512_add_ps(ai, bi), dr = _mm512_sub_ps(ar, br), di = _mm512_sub_ps(ai, bi);
++            const __m512 c = _mm512_loadu_ps(p->part_cos + k), s = _mm512_loadu_ps(p->part_sin + k);
++            const __m512 t1 = _mm512_fmsub_ps(c, di, _mm512_mul_ps(s, dr)), t2 = _mm512_fmadd_ps(c, dr, _mm512_mul_ps(s, di));
++            _mm512_storeu_ps(out_re + k, _mm512_add_ps(sr, t1));
++            _mm512_storeu_ps(out_im + k, _mm512_sub_ps(si, t2));
++            // For m - k the two swap and conjugate.
++            _mm512_storeu_ps(out_re + m - k - 15, REV(_mm512_sub_ps(sr, t1), back));
++            _mm512_storeu_ps(out_im + m - k - 15, REV(_mm512_xor_ps(_mm512_add_ps(si, t2), minus), back));
++        }
++    } else {
++        float *re = p->re[1], *im = p->im[1];
++        const float first = in_re[0], last = in_im[0];
++        for (int k = 1; k < m / 2; k += 16) {
++            const __m512 ar = _mm512_loadu_ps(in_re + k), ai = _mm512_loadu_ps(in_im + k);
++            const __m512 br = REV(_mm512_loadu_ps(in_re + m - k - 15), back);
++            const __m512 bi = _mm512_xor_ps(REV(_mm512_loadu_ps(in_im + m - k - 15), back), minus);
++            const __m512 sr = _mm512_add_ps(ar, br), si = _mm512_add_ps(ai, bi), dr = _mm512_sub_ps(ar, br), di = _mm512_sub_ps(ai, bi);
++            const __m512 c = _mm512_loadu_ps(p->part_cos + k), s = _mm512_loadu_ps(p->part_sin + k);
++            const __m512 u1 = _mm512_fmadd_ps(s, dr, _mm512_mul_ps(c, di)), u2 = _mm512_fmsub_ps(c, dr, _mm512_mul_ps(s, di));
++            _mm512_storeu_ps(re + k, _mm512_sub_ps(sr, u1));
++            _mm512_storeu_ps(im + k, _mm512_add_ps(si, u2));
++            _mm512_storeu_ps(re + m - k - 15, REV(_mm512_add_ps(sr, u1), back));
++            _mm512_storeu_ps(im + m - k - 15, REV(_mm512_sub_ps(u2, si), back));
++        }
++        re[0] = first + last;
++        im[0] = first - last;
++        PASS(p, re, im, out_re, out_im, 0);
++    }
++}
++#undef PASS
++#undef REV
++WIDE static void namaked_dft(const Plan*p,const float*ar,const float*ai,float*br,float*bi){
++    namak_real(p,ar,ai,br,bi);
++}
++static inline int namaktts_wide(void){return namak_width() && __builtin_cpu_supports("avx512dq");}
+ AVX2 void vDSP_DFT_Execute(const void *plan, const float *in_re, const float *in_im, float *out_re, float *out_im) {
+     const Plan *p = plan;
++    if(namaktts_wide()){namaked_dft(p,in_re,in_im,out_re,out_im);return;}
+     const int m = p->m;
+     const __m256i back = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
+     const __m256 minus = _mm256_set1_ps(-0.0f);
+@@ -480,3 +640,19 @@
+         stages(p, re, im, out_re, out_im, 0);
+     }
+ }
++
++@@NAMAK_BULK@@
++
++@@NAMAK_OVERLAP@@
++
++@@NAMAK_OSC3@@
++
++@@NAMAK_DEPTH@@
++
++@@NAMAK_RING6@@
++
++uint64_t namaktts_joint6(void){return !getenv("NAMAKTTS_SEPARATE");}
++
++@@NAMAK_GRID7@@
++
++@@NAMAK_FRAMES8@@
+--- a/front/clause.blood
++++ b/front/clause.blood
+@@ -1,3 +1,4 @@
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
+ /// Words -> phones, clause by clause (the words between two punctuation marks), and the ids the voice
+ /// takes. Where a word's pronunciation comes from, in order:
+ ///   1. a pronunciation written in the text
+@@ -45,6 +46,7 @@
+ 
+ /// The ids, the stress of each and whether each is a vowel, for one piece of text to say in one go.
+ pub struct Sentence {
++    pub emotion_hint: u64
+     pub ids: Vec<u8>
+     pub stress: Vec<u8>
+     pub vowel: Vec<bool>
+@@ -326,10 +328,12 @@
+ 
+ /// Reads the text in `s.w.text`, a sentence or a part of one. `.None` when it has nothing to pronounce:
+ /// only marks, emoji and the like.
++@@NAMAK_INTENT@@
++
+ pub fn read(d: Data, mut s: Scratch, common: std.sync.Mutex<Found>) -> Option<Sentence> {
+     tokens(d, mut s.w)
+     s.written_ready = false
+-    let out = Sentence { ids: Vec.with_capacity<u8>(128), stress: Vec.with_capacity<u8>(128), vowel: Vec.with_capacity<bool>(128), ends_paragraph: false }
++    let out = Sentence { emotion_hint: emotion(s.w), ids: Vec.with_capacity<u8>(128), stress: Vec.with_capacity<u8>(128), vowel: Vec.with_capacity<bool>(128), ends_paragraph: false }
+     out.add(ID_BOS)
+     let any = false
+     let n = s.w.tokens.len()
+--- a/live/main.blood
++++ b/live/main.blood
+@@ -1,3 +1,4 @@
++// NamakTTS 0.8 modifications. See NOTICE and LICENSE.
+ /// `live`: speaks on one processor thread, without the graphics chip, a text at a time as they come in.
+ ///
+ /// Reads a text's length in bytes as 4 bytes, low byte first, and then the text. Answers with pieces of sound as soon
+@@ -38,28 +39,36 @@
+     // Small pieces, so that whoever plays them reads in step. A Mac makes the rest so fast that one piece is quicker.
+     let stride: u64 = if voca.Matrix.narrow() == 0 { voca.STRIDE } else { 1 << 40 }
+     // One buffer for every piece sent, so that nothing that size is asked for and given back for each.
++    let bulk = voca.Matrix.bulk() == 1
+     let out: Vec<u8> = []
++    let s = front.Scratch.new()
++    let uses: u64 = 0
+     while true {
+         let head = std.bytes.Bytes.new()
+         if !fill(mut head, 4)? { return }
+         let text = std.bytes.Bytes.new()
+         if !fill(mut text, std.bytes.load_u32_le(head, 0).to_u64())? { return }
+-        // Nothing is remembered from one text to the next.
+-        let s = front.Scratch.new()
++        if uses == 64 {
++            s = front.Scratch.new()
++            uses = 0
++        }
++        uses += 1
+         let said = front.speak(d, text, mut s)
+         for i in 0..said.sentences.len() {
+             let l = voca.Line.new([x.to_u32() for x in said.sentences[i].ids], [x.to_u32() for x in said.sentences[i].stress])
+             // The first sentence's opening goes out as soon as it can be made, and the rest `stride` frames at a time.
+-            v.start(m, l, voice, i == 0)
+-            let (sent, frames): (u64, u64) = (0, if i == 0 { voca.PIECE } else { stride })
++            voca.Dsp.context(i, said.sentences.len(), said.sentences[i].emotion_hint)
++            v.start(m, l, voice, i == 0 && !bulk)
++            let (sent, frames): (u64, u64) = (0, if bulk { 1 << 32 } else { if i == 0 { voca.PIECE } else { stride } })
+             while sent < v.total * voca.HOP {
+                 let ready = v.more(m, l, voice, frames)
+-                send(v.sound.wave[voca.FRONT + sent..voca.FRONT + ready], mut out)?
++                if bulk { voca.Matrix.put(v.sound.wave[voca.FRONT + sent..voca.FRONT + ready], ready - sent) }
++                else { send(v.sound.wave[voca.FRONT + sent..voca.FRONT + ready], mut out)? }
+                 sent = ready
+                 frames += stride
+             }
+         }
+-        std.sys.Stdio.write_out([0u8; 4])?
++        if bulk { voca.Matrix.finish() } else { std.sys.Stdio.write_out([0u8; 4])? }
+     }
+ }
+ 

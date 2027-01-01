@@ -39,3 +39,16 @@ with Service(1) as svc:
         except ValueError:pass
         else:raise AssertionError('Out-of-range service window was accepted')
 print('Passed 21 streaming and batch comparisons, empty requests, window bounds and CLI version.')
+
+with tempfile.TemporaryDirectory() as folder:
+    directory = Path(folder)
+    base = [root / 'namaktts', root / 'examples/hello.txt']
+    positional, named = directory / 'a.wav', directory / 'b.wav'
+    subprocess.run(base + [positional, 'calm'], check=True)
+    subprocess.run(base + [named, '--style', 'calm'], check=True)
+    assert read(positional) == read(named)
+    for args in (['unknown'], ['calm', '--style', 'sad']):
+        bad = directory / 'bad.wav'
+        result = subprocess.run(base + [bad, *args], capture_output=True)
+        assert result.returncode == 2 and not bad.exists()
+print('Style aliases, conflicts and invalid styles passed')

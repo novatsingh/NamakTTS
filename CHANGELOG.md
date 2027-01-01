@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.2
+
+- Accept both style argument forms on Linux and desktop and reject unknown styles.
+- Check the Atlas input tree and adapted source digest during tests.
+- Measure first audio and fresh CLI time separately. Preserve the pretrained voice.
+
 ## 0.8.1 · Windows, macOS and Android
 
 - Ported the 0.8 voice frontend and phrase shaping with Namak 0.31.0 and the existing English model.

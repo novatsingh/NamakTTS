@@ -5,3 +5,6 @@
 *.q8 binary
 *.vsix binary
 bin/* binary
+
+# Empty context lines in unified diffs have a required space.
+*.patch whitespace=-blank-at-eol

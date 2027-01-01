@@ -30,3 +30,7 @@ def desktop(app, folder, version):
     voices={render('hello.txt', f'style-{s}.wav', s).tobytes() for s in styles}
     assert len(voices)==len(styles)
     print('Passed 21/21 prompts, 9/9 distinct styles, no clipping, 24 kHz mono.',sum(sizes),'frames')
+    subprocess.run([app, 'hello.txt', 'flag.wav', '--style', 'calm'], cwd=folder, check=True)
+    assert (folder / 'flag.wav').read_bytes() == (folder / 'style-calm.wav').read_bytes()
+    bad = subprocess.run([app, 'hello.txt', 'bad.wav', 'unknown'], cwd=folder)
+    assert bad.returncode == 2 and not (folder / 'bad.wav').exists()
