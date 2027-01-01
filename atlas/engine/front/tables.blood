@@ -1,0 +1,124 @@
+/// The hand-written tables: plain text, one entry a line, columns parted by tabs or by two or more spaces,
+/// `#` for a comment line. A pronunciation is phones with stress marks ("h ə l ˈoʊ") or CMUdict notation
+/// ("HH AH0 L OW1").
+namespace front
+
+/// The rows of a table, each as its columns.
+fn rows(text: [u8]) -> Vec<Vec<Vec<u8>>> {
+    let out: Vec<Vec<Vec<u8>>> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let start = at
+        let end = std.bytes.next_line(text, mut at)
+        let line = trimmed(text[start..end])
+        if line.len() == 0 || line[0] == '#' { continue }
+        let columns: Vec<Vec<u8>> = []
+        let from: u64 = 0
+        let i: u64 = 0
+        while i < line.len() {
+            // A column ends at a run of tabs or at two or more spaces.
+            let gap = i
+            if line[i] == 9 {
+                while gap < line.len() && line[gap] == 9 { gap += 1 }
+            } else if line[i] == ' ' && i + 1 < line.len() && line[i + 1] == ' ' {
+                while gap < line.len() && line[gap] == ' ' { gap += 1 }
+            }
+            if gap > i {
+                columns.push(trimmed(line[from..i]).to_vec())
+                from = gap
+                i = gap
+            } else {
+                i += 1
+            }
+        }
+        columns.push(trimmed(line[from..]).to_vec())
+        out.push(move columns)
+    }
+    move out
+}
+
+fn trimmed(b: [u8]) -> [u8] {
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && is_blank(b[from]) { from += 1 }
+    while to > from && is_blank(b[to - 1]) { to -= 1 }
+    b[from..to]
+}
+
+/// The words of `text`, which are parted by blanks.
+fn words_of(text: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < text.len() {
+        while at < text.len() && is_blank(text[at]) { at += 1 }
+        let from = at
+        while at < text.len() && !is_blank(text[at]) { at += 1 }
+        if at > from { out.push(text[from..at].to_vec()) }
+    }
+    move out
+}
+
+fn lowered(b: [u8]) -> Vec<u8> { [if c >= 'A' && c <= 'Z' { c + 32 } else { c } for c in b] }
+
+/// "h ə l ˈoʊ" as phones; `.None` for a phone the voice lacks or a stress mark on a consonant.
+fn from_text(names: Names, text: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    for unit in words_of(text) {
+        // The stress marks ˈ and ˌ are two bytes each.
+        let stress: u8 = if unit.len() > 2 && unit[0] == 0xCB && unit[1] == 0x88 { 1 } else if unit.len() > 2 && unit[0] == 0xCB && unit[1] == 0x8C { 2 } else { 0 }
+        let place = names.find(unit[if stress != 0 { 2 } else { 0 }..])
+        if place == NONE || (stress != 0 && place < FIRST_VOWEL.to_u32()) { return .None }
+        out.push(phone(place.to_u8(), stress))
+    }
+    .Some(out)
+}
+
+/// A pronunciation from a table, in either notation, for `word`.
+fn pronunciation(bases: Names, aligner: Aligner, names: Names, word: [u8], text: [u8]) -> Option<Vec<u8>> {
+    if cmu_symbols(bases, text) is .Some(symbols) { return .Some(convert(word, symbols, aligner.align(word, symbols))) }
+    from_text(names, text)
+}
+
+const KIND_AS_GIVEN: u8 = 0
+const KIND_U: u8 = 1
+const KIND_UF: u8 = 2
+const KIND_UR: u8 = 3
+const KIND_S: u8 = 4
+const KIND_SS: u8 = 5
+const KIND_SI: u8 = 6
+const KIND_PF: u8 = 7
+const KIND_P: u8 = 8
+
+/// How a word takes sentence stress, as `function_words.txt` names it.
+fn stress_kind(name: [u8]) -> u8 {
+    if is(name, "u") { return KIND_U }
+    if is(name, "uf") { return KIND_UF }
+    if is(name, "ur") { return KIND_UR }
+    if is(name, "s") { return KIND_S }
+    if is(name, "ss") { return KIND_SS }
+    if is(name, "si") { return KIND_SI }
+    if is(name, "pf") { return KIND_PF }
+    assert is(name, "p")
+    KIND_P
+}
+
+/// A function word, or a group of them said as one: how it takes stress, its form inside a clause (one form
+/// for each spoken word), and the form that closes a clause, if it has one of its own.
+pub struct Weak { kind: u8, forms: Vec<Vec<u8>>, last: Vec<u8>, has_last: bool }
+
+fn weak_row(names: Names, columns: [Vec<u8>]) -> Weak {
+    assert columns.len() == 3 || columns.len() == 4
+    let forms: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    let text: [u8] = columns[2]
+    for i in 0..=text.len() {
+        if i == text.len() || text[i] == '|' {
+            forms.push(from_text(names, text[from..i]) ?? [])
+            from = i + 1
+        }
+    }
+    Weak {
+        kind: stress_kind(columns[1]), forms,
+        last: if columns.len() == 4 { from_text(names, columns[3]) ?? [] } else { [] }, has_last: columns.len() == 4,
+    }
+}

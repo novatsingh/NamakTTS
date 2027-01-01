@@ -1,0 +1,123 @@
+/// Text to token states and durations: the text encoder and the duration predictor.
+namespace voca
+
+/// The longest sentence the model takes, in tokens.
+pub const MOST_TOKENS: u64 = 512
+/// Working space for one task's text.
+pub struct Text {
+    space: Space
+    /// Lines for the duration predictor: the input of each convolution after `LEAD` zeros, a convolution's result
+    /// in 16 and 32 bits, and the predictor's two outputs.
+    states16: Vec<f16>, middle16: Vec<f16>, conv16: Vec<f16>, conv: Vec<f32>, middle: Vec<f32>, out: Vec<f32>
+    exact: Option<Predictor>
+    /// After `begin`: how many of the sentence's tokens `reach` has finished.
+    done: u64
+}
+
+/// The duration predictor's buffers for the exact way, in rows, with a row of zeros either side of its inputs.
+pub struct Predictor { states: Vec<f32>, middle: Vec<f32>, conv: Vec<f32> }
+
+/// With `exact`, everything is worked out in the model's own 32-bit numbers, which is several times slower.
+pub fn Text.new(size: Size, exact: bool) -> Text {
+    let p = size.predictor
+    let space = Space.new(size, MOST_TOKENS, std.u64.MAX, exact)
+    let line = space.line
+    Text {
+        space, states16: zeros16(LEAD + size.c * line), middle16: zeros16(LEAD + p * line), conv16: zeros16(p * line),
+        conv: zeros(p * line), middle: zeros(p * line), out: zeros(2 * line),
+        done: 0, exact: if exact { .Some(Predictor { states: zeros((MOST_TOKENS + 2) * size.c), middle: zeros((MOST_TOKENS + 2) * p), conv: zeros(MOST_TOKENS * p) }) } else { .None },
+    }
+}
+
+/// Whether `reach` can finish a sentence's first tokens before the rest: only in the model's own 32-bit numbers.
+pub fn Text.early(k: Text) -> bool { k.exact is .Some(_) }
+
+/// Reads a sentence as far as every token needs every other: in 32 bits all but the end of the encoder's last
+/// layer, otherwise the whole encoder. `reach` does the rest.
+pub fn Text.begin(mut k: Text, m: Model, ids: [u32], stress: [u32], voice: u64) needs { Blas, Matrix } {
+    let n = ids.len()
+    let c = m.size.c
+    let line = k.space.line
+    assert n > 0 && n <= MOST_TOKENS && stress.len() == n
+    for r in 0..n {
+        let id = ids[r].to_u64() * c
+        let mark = stress[r].to_u64() * c
+        for ch in 0..c { k.space.x[ch * line + r] = m.tokens[id + ch] + m.stress[mark + ch] + m.voices[voice * c + ch] }
+    }
+    if k.early() { k.space.open(m.encoder, n, std.u64.MAX) } else { k.space.stack(m.encoder, n, std.u64.MAX) }
+    k.done = 0
+}
+
+/// Finishes the tokens before `upto` after `begin`, which without `early` has to be all of them, and fills
+/// `encoded` and `durations` for them. Returns how many durations are final: all once the sentence's end is
+/// reached, and before that two fewer, as the predictor sees two tokens either side.
+pub fn Text.reach(mut k: Text, m: Model, ids: [u32], upto: u64, mut encoded: [f32], mut durations: [u32]) -> u64 needs { Blas, Matrix } {
+    let all = ids.len()
+    let n = std.num.min(upto, all)
+    let c = m.size.c
+    let p = m.size.predictor
+    let line = k.space.line
+    let blocks = (n + BLOCK - 1) / BLOCK
+    assert encoded.len() >= n * c && durations.len() >= n && (n == all || k.early())
+    if k.early() && n > k.done {
+        k.space.close(m.encoder, all, std.u64.MAX, k.done, n)
+        k.done = n
+    }
+    to_rows(k.space.out, line, c, n, mut encoded)
+    // The predictor's convolutions see the rows before and after, and nothing beyond the ends: those stay zero.
+    match std.mem.take(mut k.exact) {
+        .Some(e) => {
+            copy(encoded[0..n * c], mut e.states[c..])
+            zero(mut e.states[(n + 1) * c..(n + 2) * c])
+            conv(n, m.conv1, e.states, c, mut e.conv)
+            gelu_all(mut e.conv[0..n * p])
+            norm_rows(e.conv[0..n * p], m.norm1, mut e.middle[p..])
+            zero(mut e.middle[(n + 1) * p..(n + 2) * p])
+            conv(n, m.conv2, e.middle, p, mut e.conv)
+            gelu_all(mut e.conv[0..n * p])
+            to_lines(e.conv, p, n, mut k.conv, line)
+            k.exact = .Some(move e)
+        }
+        .None => {
+            for ch in 0..c {
+                narrow16(k.space.out[ch * line..ch * line + blocks * BLOCK], mut k.states16[LEAD + ch * line..])
+                zero16(mut k.states16[LEAD + ch * line + n..LEAD + ch * line + n + 4])
+            }
+            times16(blocks, c, 3, p, k.states16[LEAD - 1..], line, m.conv1.w16, p, .Some(m.conv1.b16), mut k.conv16, line, .Lines)
+            gelu16_all(mut k.conv16)
+            widen16(k.conv16, mut k.conv)
+            norm16(k.conv, line, n, m.norm1, mut k.space.room, mut k.middle16[LEAD..], line)
+            for ch in 0..p { zero16(mut k.middle16[LEAD + ch * line + n..LEAD + ch * line + n + 4]) }
+            times16(blocks, p, 3, p, k.middle16[LEAD - 1..], line, m.conv2.w16, p, .Some(m.conv2.b16), mut k.conv16, line, .Lines)
+            gelu16_all(mut k.conv16)
+            widen16(k.conv16, mut k.conv)
+        }
+    }
+    norm(k.conv, line, n, m.norm2, mut k.space.room, mut k.middle)
+    head(k.middle, line, n, m.duration, mut k.out)
+    for r in 0..n {
+        let frames = std.num.max(std.num.clamp(k.out[r], 0.0, m.longest).to_f64().expm1().round_ties_even(), 1.0)
+        durations[r] = if is_phone(ids[r].to_u64()) || k.out[line + r] > 0.0 { frames.to_u32() } else { 0 }
+    }
+    if n == all { n } else { n.saturating_sub(2) }
+}
+
+/// A few results from each of `n` rows of the lines `xs`, in 32 bits: a line of each result.
+fn head(xs: [f32], line: u64, n: u64, by: Linear, mut out: [f32]) {
+    let groups = (n + 3) / 4
+    for j in 0..by.n {
+        for g in 0..groups { all(by.b[j]).store_slice(mut out, j * line + g * 4) }
+        for ch in 0..by.k {
+            let w = all(by.w[ch * by.n + j])
+            for g in 0..groups { mla(lanes(xs, ch * line + g * 4), w, lanes(out, j * line + g * 4)).store_slice(mut out, j * line + g * 4) }
+        }
+    }
+}
+
+/// A convolution over three rows on the matrix unit: one product for each of the rows it sees.
+fn conv(rows: u64, by: Linear, a: [f32], step: u64, mut out: [f32]) needs { Blas } {
+    for r in 0..rows { copy(by.b, mut out[r * by.n..]) }
+    for tap in 0..3 {
+        Blas.sgemm(101, 111, 111, rows.to_i32(), by.n.to_i32(), step.to_i32(), 1.0, a[tap * step..], step.to_i32(), by.w[tap * step * by.n..], by.n.to_i32(), 1.0, mut out, by.n.to_i32())
+    }
+}

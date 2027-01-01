@@ -1,0 +1,24 @@
+name: Test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify tracked files
+        run: sha256sum --quiet -c SHA256SUMS
+      - name: Run checks
+        shell: bash
+        run: |
+          test -f atlas/atlas_tts/data/weights.bin
+          python3 -m py_compile namaktts.py pronunciation.py
+          if grep -qw avx2 /proc/cpuinfo; then
+            make test
+          else
+            echo "No AVX2 on this runner. Skipped native speech generation."
+          fi

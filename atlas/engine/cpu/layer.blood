@@ -1,0 +1,275 @@
+/// One transformer layer, as the text encoder and both frame stacks use it.
+///
+/// A row is a token or a frame. The rows are kept turned: one line for each channel, holding that channel's
+/// number for every row, which is what the matrix unit takes and lets everything else run along the rows.
+namespace voca
+
+/// How far attention reaches either side of a frame. The text encoder sees everything.
+pub const REACH: u64 = 50
+/// Rows the depthwise convolution reaches either side.
+const HALO: u64 = 3
+/// Zeros kept before the first line where a convolution looks back.
+const LEAD: u64 = 32
+/// Rows whose feed-forward part is worked out together.
+const CHUNK: u64 = 128
+/// Rows whose attention the exact way works out together.
+const BAND: u64 = 64
+
+/// Working space for one task: every buffer a layer needs for up to `rows` rows.
+pub struct Space {
+    size: Size, rows: u64
+    /// Numbers in each line: the rows, rounded up to whole blocks, and room to read past the end.
+    line: u64
+    /// The rows on their way through the layers, and a stack's result. Both are lines.
+    x: Vec<f32>, out: Vec<f32>
+    /// Two lines for layer norm to work in.
+    room: Vec<f32>
+    /// Rotary angles: a line of cosines for each pair of a head's channels, then a line of sines for each.
+    turns16: Vec<f16>
+    /// Lines: the normed input, every row's question and key, attention's result, a product's result, the
+    /// convolution's input after `LEAD` zeros and its result.
+    t16: Vec<f16>, qk16: Vec<f16>, heads16: Vec<f16>, o16: Vec<f16>, u16: Vec<f16>, y16: Vec<f16>
+    /// Every row's value, in rows.
+    v16: Vec<f16>
+    /// One block's scores, a line for each position it sees.
+    scores16: Vec<f16>
+    /// The feed-forward part's wide middle for `CHUNK` rows, in lines.
+    wide16: Vec<f16>
+    /// Present to work in the model's own 32-bit numbers, which is several times slower.
+    exact: Option<Exact>
+}
+
+/// Buffers for the exact way, all in rows.
+pub struct Exact {
+    line: u64
+    x: Vec<f32>, t: Vec<f32>, qkv: Vec<f32>, heads: Vec<f32>, scores: Vec<f32>, u: Vec<f32>, y: Vec<f32>, wide: Vec<f32>
+    turns: Vec<f32>
+}
+
+fn zeros(n: u64) -> Vec<f32> { Vec.filled<f32>(n, 0.0) }
+
+/// Room for `rows` rows that each see `reach` rows either side.
+pub fn Space.new(size: Size, rows: u64, reach: u64, exact: bool) -> Space {
+    let rows = (rows + BLOCK - 1) / BLOCK * BLOCK
+    let c = size.c
+    let width = c / size.heads
+    let line = rows + 64
+    let seen = std.num.min(rows, BLOCK.saturating_add(reach.saturating_mul(2))) + 64
+    let turns = turns(rows, width / 2)
+    let turns16 = zeros16(width * line)
+    for r in 0..rows { for i in 0..width { turns16[i * line + r] = turns[r * width + i].to_f16() } }
+    let band = std.num.min(rows, BAND.saturating_add(reach.saturating_mul(2))) + 4
+    Space {
+        size, rows, line, x: zeros(c * line), out: zeros(c * line), room: zeros(2 * line), turns16,
+        t16: zeros16(c * line), qk16: zeros16(2 * c * line), heads16: zeros16(c * line), o16: zeros16(c * line),
+        u16: zeros16(LEAD + c * line), y16: zeros16(c * line), v16: zeros16((rows + 1) * c),
+        scores16: zeros16(seen * BLOCK), wide16: zeros16(size.wide * CHUNK),
+        exact: if exact {
+            .Some(Exact {
+                line: band, x: zeros(rows * c), t: zeros(rows * c), qkv: zeros(rows * 3 * c), heads: zeros(rows * c), scores: zeros(BAND * band),
+                u: zeros((rows + 2 * HALO) * c), y: zeros(BAND * c), wide: zeros(BAND * size.wide), turns,
+            })
+        } else {
+            .None
+        },
+    }
+}
+
+/// Runs the first `n` rows of `s.x` through the layer `b`, each seeing `reach` rows either side.
+fn Space.layer(mut s: Space, b: Block, n: u64, reach: u64) needs { Matrix } {
+    let c = s.size.c
+    let width = c / s.size.heads
+    let line = s.line
+    let blocks = (n + BLOCK - 1) / BLOCK
+    let groups = blocks * BLOCK / 8
+    norm16(s.x, line, n, b.norm1, mut s.room, mut s.t16, line)
+    times16(blocks, c, 1, 2 * c, s.t16, line, b.qkv.w16, 3 * c, .Some(b.qkv.b16), mut s.qk16, line, .Lines)
+    times16(blocks, c, 1, c, s.t16, line, b.qkv.w16[2 * c..], 3 * c, .Some(b.qkv.b16[2 * c..]), mut s.v16, c, .Rows)
+    s.rotate(groups)
+    for block in 0..blocks {
+        let first = block * BLOCK
+        let low = if first > reach { first - reach } else { 0 }
+        let high = std.num.min(n, (first + BLOCK).saturating_add(reach))
+        let seen = high - low
+        for h in 0..s.size.heads {
+            let q = h * width * line + first
+            let k = (c + h * width) * line + low
+            times16(1, width, 1, seen, s.qk16[q..], line, s.qk16[k..], line, .None, mut s.scores16, BLOCK, .Lines)
+            softmax16(mut s.scores16, seen, (first - low).to_f32().to_f16(), std.num.min(reach, 30000).to_f32().to_f16())
+            times16(1, seen, 1, width, s.scores16, BLOCK, s.v16[low * c + h * width..], c, .None, mut s.heads16[q..], line, .Lines)
+        }
+    }
+    times16(blocks, c, 1, c, s.heads16, line, b.out.w16, c, .Some(b.out.b16), mut s.o16, line, .Lines)
+    for ch in 0..c { add16(s.o16[ch * line..ch * line + blocks * BLOCK], mut s.x[ch * line..]) }
+    norm16(s.x, line, n, b.norm2, mut s.room, mut s.u16[LEAD..], line)
+    s.smooth(b.depthwise, n, groups)
+    let wide = s.size.wide
+    for chunk in 0..(n + CHUNK - 1) / CHUNK {
+        let from = chunk * CHUNK
+        let some = std.num.min(blocks - from / BLOCK, CHUNK / BLOCK)
+        times16(some, c, 1, wide, s.y16[from..], line, b.expand.w16, wide, .Some(b.expand.b16), mut s.wide16, CHUNK, .Lines)
+        gelu16_all(mut s.wide16)
+        times16(some, wide, 1, c, s.wide16, CHUNK, b.project.w16, c, .Some(b.project.b16), mut s.o16[from..], line, .Lines)
+    }
+    for ch in 0..c { add16(s.o16[ch * line..ch * line + blocks * BLOCK], mut s.x[ch * line..]) }
+}
+
+/// Turns each question and key by its position's angles: the two halves of a head's channels are the pairs.
+fn Space.rotate(mut s: Space, groups: u64) {
+    let width = s.size.c / s.size.heads
+    let half = width / 2
+    let line = s.line
+    for h in 0..2 * s.size.heads {
+        for i in 0..half {
+            let one = (h * width + i) * line
+            let other = one + half * line
+            for g in 0..groups {
+                let cos = lanes16(s.turns16, i * line + g * 8)
+                let sin = lanes16(s.turns16, (half + i) * line + g * 8)
+                let a = lanes16(s.qk16, one + g * 8)
+                let o = lanes16(s.qk16, other + g * 8)
+                store16x8(a * cos - o * sin, mut s.qk16, one + g * 8)
+                store16x8(mla16(a, sin, o * cos), mut s.qk16, other + g * 8)
+            }
+        }
+    }
+}
+
+/// The depthwise convolution: each channel of `s.u16` over seven rows, into `s.y16`.
+fn Space.smooth(mut s: Space, by: Linear, n: u64, groups: u64) {
+    let c = s.size.c
+    let line = s.line
+    for ch in 0..c {
+        // The convolution sees nothing beyond the last row.
+        zero16(mut s.u16[LEAD + ch * line + n..LEAD + ch * line + n + 8])
+        let u = s.u16[LEAD + ch * line - HALO..]
+        let u = u[0..groups * 8 + 8]
+        let w = [all16(0.0); 7]
+        for tap in 0..7 { w[tap] = all16(by.w16[tap * c + ch]) }
+        let bias = all16(by.b16[ch])
+        let y = s.y16.slice_mut(ch * line, ch * line + groups * 8)
+        for g in 0..groups {
+            let sum = bias
+            for tap in 0..7 { sum = mla16(lanes16(u, g * 8 + tap), w[tap], sum) }
+            store16x8(sum, mut y, g * 8)
+        }
+    }
+}
+
+/// The same in the model's own 32-bit numbers and in rows, with the products on the matrix unit.
+fn Exact.layer(mut s: Exact, size: Size, b: Block, n: u64, reach: u64) needs { Blas, Matrix } {
+    s.keys(size, b, n)
+    s.rows(size, b, n, reach, 0, n)
+}
+
+/// The start of a layer: every row's question, key and value, which the attention of any row may read.
+fn Exact.keys(mut s: Exact, size: Size, b: Block, n: u64) needs { Blas, Matrix } {
+    let c = size.c
+    let width = c / size.heads
+    let half = width / 2
+    norm_rows(s.x[0..n * c], b.norm1, mut s.t)
+    times(n, b.qkv, s.t, c, mut s.qkv, 3 * c)
+    for r in 0..n {
+        let turn = s.turns[r * width..(r + 1) * width]
+        for h in 0..2 * size.heads {
+            let at = r * 3 * c + h * width
+            for i in 0..half / 4 {
+                let cos = lanes(turn, i * 4)
+                let sin = lanes(turn, half + i * 4)
+                let a = lanes(s.qkv, at + i * 4)
+                let o = lanes(s.qkv, at + half + i * 4)
+                (a * cos - o * sin).store_slice(mut s.qkv, at + i * 4)
+                mla(a, sin, o * cos).store_slice(mut s.qkv, at + half + i * 4)
+            }
+        }
+    }
+}
+
+/// The rest of the layer for the rows `from..upto`, when the rows before them are done. From here on a row is
+/// worked out on its own, so a sentence's first rows can be finished before the others are started. The
+/// convolution reads three rows either side, so the attention is kept that far ahead.
+fn Exact.rows(mut s: Exact, size: Size, b: Block, n: u64, reach: u64, from: u64, upto: u64) needs { Blas, Matrix } {
+    let c = size.c
+    let width = c / size.heads
+    let line = s.line
+    let seen = if from == 0 { 0 } else { std.num.min(n, from + HALO) }
+    let ahead = std.num.min(n, upto + HALO)
+    for tile in seen / BAND..(ahead + BAND - 1) / BAND {
+        // What a row sees is counted from where its tile of the whole layer starts, whichever rows are asked for.
+        let low = if tile * BAND > reach { tile * BAND - reach } else { 0 }
+        let high = std.num.min(n, ((tile + 1) * BAND).saturating_add(reach))
+        let start = std.num.max(tile * BAND, seen)
+        let rows = std.num.min((tile + 1) * BAND, ahead) - start
+        for h in 0..size.heads {
+            let q = start * 3 * c + h * width
+            let k = low * 3 * c + c + h * width
+            Blas.sgemm(101, 111, 112, rows.to_i32(), (high - low).to_i32(), width.to_i32(), 1.0, s.qkv[q..], (3 * c).to_i32(), s.qkv[k..], (3 * c).to_i32(), 0.0, mut s.scores, line.to_i32())
+            for i in 0..rows {
+                // The positions within this row's reach, widened to whole groups of four. The rest get no share.
+                let row = start + i
+                let first = if row > reach { row - reach } else { 0 }
+                let last = std.num.min(n, (row + 1).saturating_add(reach))
+                let start = (first - low) / 4 * 4
+                let end = (last - low + 3) / 4 * 4
+                let at = i * line
+                for j in 0..start { s.scores[at + j] = 0.0 }
+                for j in start..first - low { s.scores[at + j] = NEVER }
+                for j in last - low..end { s.scores[at + j] = NEVER }
+                softmax(mut s.scores[at + start..at + end])
+                for j in last - low..high - low { s.scores[at + j] = 0.0 }
+            }
+            Blas.sgemm(101, 111, 111, rows.to_i32(), width.to_i32(), (high - low).to_i32(), 1.0, s.scores, line.to_i32(), s.qkv[k + c..], (3 * c).to_i32(), 0.0, mut s.heads[start * c + h * width..], c.to_i32())
+        }
+    }
+    times(ahead - seen, b.out, s.heads[seen * c..], c, mut s.t, c)
+    add(s.t[0..(ahead - seen) * c], mut s.x[seen * c..])
+    norm_rows(s.x[seen * c..ahead * c], b.norm2, mut s.u[(HALO + seen) * c..])
+    if ahead == n { zero(mut s.u[(HALO + n) * c..(2 * HALO + n) * c]) }
+    let wide = size.wide
+    for tile in 0..(upto - from + BAND - 1) / BAND {
+        let from = from + tile * BAND
+        let rows = std.num.min(BAND, upto - from)
+        for i in 0..rows {
+            for j in 0..c / 4 {
+                let sum = lanes(b.depthwise.b, j * 4)
+                for tap in 0..7 { sum = mla(lanes(s.u, (from + i + tap) * c + j * 4), lanes(b.depthwise.w, tap * c + j * 4), sum) }
+                sum.store_slice(mut s.y, i * c + j * 4)
+            }
+        }
+        times(rows, b.expand, s.y, c, mut s.wide, wide)
+        gelu_all(mut s.wide[0..rows * wide])
+        times(rows, b.project, s.wide, wide, mut s.t, c)
+        add(s.t[0..rows * c], mut s.x[from * c..])
+    }
+}
+
+/// Runs the first `n` rows of `s.x` through `stack` and leaves the result in `s.out`.
+fn Space.stack(mut s: Space, stack: Stack, n: u64, reach: u64) needs { Blas, Matrix } {
+    if s.exact is .Some(_) {
+        s.open(stack, n, reach)
+        s.close(stack, n, reach, 0, n)
+        return
+    }
+    for b in stack.blocks { s.layer(b, n, reach) }
+    norm(s.x, s.line, n, stack.norm, mut s.room, mut s.out)
+}
+
+/// The exact way's `stack` up to where rows part: all of it but the end of the last layer.
+fn Space.open(mut s: Space, stack: Stack, n: u64, reach: u64) needs { Blas, Matrix } {
+    let .Some(e) = std.mem.take(mut s.exact) else { return }
+    let last = stack.blocks.len() - 1
+    to_rows(s.x, s.line, s.size.c, n, mut e.x)
+    for b in stack.blocks[0..last] { e.layer(s.size, b, n, reach) }
+    e.keys(s.size, stack.blocks[last], n)
+    s.exact = .Some(move e)
+}
+
+/// Finishes the rows `from..upto` after `open`, the rows before them being finished, and leaves the result's
+/// first `upto` rows in `s.out`.
+fn Space.close(mut s: Space, stack: Stack, n: u64, reach: u64, from: u64, upto: u64) needs { Blas, Matrix } {
+    let .Some(e) = std.mem.take(mut s.exact) else { return }
+    e.rows(s.size, stack.blocks[stack.blocks.len() - 1], n, reach, from, upto)
+    to_lines(e.x, s.size.c, upto, mut s.x, s.line)
+    s.exact = .Some(move e)
+    norm(s.x, s.line, upto, stack.norm, mut s.room, mut s.out)
+}

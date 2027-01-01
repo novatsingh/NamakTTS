@@ -1,0 +1,484 @@
+/// The rules that follow the figures: signs, comparisons, initials, abbreviations, and the numbers that are
+/// left.
+namespace front
+
+fn signs(d: Data, mut w: Work) {
+    let k = d.chars
+    let p = d.rules.p
+    named_letters(d, mut w)
+    if has_char(w.text, '<') || has_char(w.text, '>') {
+        without_angles(d, mut w)
+        sub(d, p.joined_comparison, mut w, joined_comparison)
+    }
+    if w.has('-') { sub(d, p.sizes, mut w, sizes) }
+    if has_char(w.text, '#') {
+        put(d, p.number_sign, mut w, " number ")
+        put(d, p.number_sign_code, mut w, " number ")       // Order #A7
+        put(d, p.hashtag, mut w, " hashtag ")
+    }
+    put(d, p.about, mut w, " about ")
+    sub(d, p.comparison, mut w, comparison)
+    if w.has('T') { sub(d, p.ti, mut w, ti) }                // RTX 4070 Ti
+    let dotted = has_char(w.text, '.')
+    if dotted {
+        if w.has('f') && (w.has('N') || w.has('n')) { put(d, p.ref_no, mut w, "\\1eference number") }
+        if w.may_have_digit() { put(d, p.circa, mut w, " circa ") }   // c. 1500
+        if capital_then_stop(w.text) { sub(d, p.initial, mut w, initial) }
+    }
+    if w.has('/') { put(d, p.pronoun_pair, mut w, "\\1 or \\2") }
+    if dotted && two_dotted(w.text) { sub(d, p.dotted, mut w, dotted_letters) }
+    abbreviations(d, mut w)
+    if has_digit(k, w.text) {
+        sub(d, p.glued, mut w, glued)
+        sub(d, p.number, mut w, number)
+    }
+    put(d, p.slash_between_letters, mut w, " ")
+    if w.has('<') || w.has('>') { sub(d, p.spaced_comparison, mut w, spaced_comparison) }
+    sub(d, p.symbol, mut w, symbol)
+    if has_char(w.text, IS) {
+        w.out.clear()
+        for i in 0..w.text.len() { if w.text[i] != IS { w.out.push(w.text[i]) } }
+        w.written()
+    }
+}
+
+/// Marks the letters that stand for something, to be named: "a=10", "b>a", "(k)". "A", "a" and the small
+/// letters chat writes for a word ("k", "u", "r") are otherwise read as words.
+fn named_letters(d: Data, mut w: Work) {
+    let any = false
+    for c in w.text {
+        if c == '=' || c == '<' || c == '>' || c == '+' || c == '*' || c == '/' || c == '^' || c == '(' || c == ')' || c == 0x2264 || c == 0x2265
+                || c == 0x2260 || c == 0x2248 || c == 0xD7 || c == 0xF7 || c == 0xB1 {
+            any = true
+        }
+    }
+    if !any { return }
+    without_angles(d, mut w)
+    let places = Vec.filled<bool>(w.text.len(), false)
+    any = false
+    for i in 0..d.rules.p.letter_places.len() {
+        let walk = Walk.new()
+        while d.rules.p.letter_places[i].next(d.chars, w.plain, mut walk, mut w.inner) {
+            places[w.inner.start(1)] = true
+            any = true
+        }
+    }
+    if !any { return }
+    w.out.clear()
+    for i in 0..w.text.len() {
+        if places[i] {
+            w.out.push(SPELL)
+            w.out.push(ascii_up(w.text[i]))
+            w.out.push(END)
+        } else {
+            w.out.push(w.text[i])
+        }
+    }
+    w.written()
+}
+
+/// The words for a comparison sign, after "is" where the mark for it stands before the sign.
+fn compared(mut w: Work, words: str) {
+    let at = w.m.start(0)
+    let marked = w.text[at] == IS
+    if !marked {
+        while at > 0 && w.text[at - 1] == ' ' { at -= 1 }
+        marked = at > 0 && w.text[at - 1] == IS
+    }
+    w.say(if marked { " is " } else { " " })
+    w.say(words)
+    w.out.push(' ')
+}
+
+/// "b>a", "x<5", "p<.05": the words for "<" and ">" written with no spaces. It is a comparison when a figure
+/// stands on one side, or a single letter or a bracket on both. "File>Open" and "M>Train" are not.
+fn joined_comparison(d: Data, mut w: Work) {
+    let k = d.chars
+    let p = d.rules.p
+    let at = w.m.start(0)
+    if w.plain[at] != w.text[at] {                           // the bracket of a tag
+        w.same()
+        return
+    }
+    let before = at
+    while before > 0 && w.text[before - 1] == IS { before -= 1 }
+    let after = w.m.end(0)
+    let is_comparison = p.figure_before.search(k, w.text[..before], mut w.inner) || p.figure_after.matches(k, w.text[after..], mut w.inner)
+        || (p.letter_before.search(k, w.text[..before], mut w.inner) && p.letter_after.matches(k, w.text[after..], mut w.inner))
+    if !is_comparison {
+        w.same()
+        return
+    }
+    compared(mut w, if w.text[at] == '<' { "less than" } else { "greater than" })
+}
+
+fn sizes(d: Data, mut w: Work) {
+    w.out.push(' ')
+    w.spelled_group(1)
+    w.say(" to ")
+    w.spelled_group(2)
+    w.out.push(' ')
+}
+
+/// Group `g` of the match as letters to be named.
+fn Work.spelled_group(mut w: Work, g: u64) {
+    w.out.push(SPELL)
+    w.keep(g)
+    w.out.push(END)
+}
+
+fn comparison(d: Data, mut w: Work) {
+    let sign = w.text[w.m.start(1)]
+    compared(mut w, if sign == '>' { "greater than or equal to" } else if sign == '<' { "less than or equal to" } else { "not equal to" })
+}
+
+fn ti(d: Data, mut w: Work) {
+    w.out.push(' ')
+    w.out.push(SPELL)
+    w.say("TI")
+    w.out.push(END)
+}
+
+/// "George W. Bush", "J. R. R. Tolkien": the initial of a name is named and its full stop is no sentence
+/// end. "an A. Then", "Plan B. The" keep the stop.
+fn initial(d: Data, mut w: Work) {
+    let k = d.chars
+    let r = d.rules
+    let from = w.m.start(0)
+    let end = w.m.end(0)
+    if !r.p.initial_after.matches(k, w.text[end..], mut w.inner) {
+        w.same()
+        return
+    }
+    let run_follows = w.inner.has(1)
+    if w.inner.has(2) {
+        let word: Vec<u32> = [k.lower(c) for c in w.text[end + w.inner.start(2)..end + w.inner.end(2)]]
+        let n = word.len()
+        if n >= 2 && word[n - 1] == 's' && (word[n - 2] == '\'' || word[n - 2] == 0x2019) {
+            while word.len() > 0 && (word[word.len() - 1] == 's' || word[word.len() - 1] == '\'' || word[word.len() - 1] == 0x2019) { word.truncate(word.len() - 1) }
+        }
+        if r.sentence_starters.has_chars(k, word, false) || r.clause_openers.has_chars(k, word, false) {
+            w.same()
+            return
+        }
+        // A verb opens a new sentence: "Meet the Zephyr X. Schedule a drive".
+        if d.is_word_text(word, false, "ing") || (word.len() > 0 && word[word.len() - 1] == 'e' && d.is_word_text(word[..word.len() - 1], false, "ing")) {
+            w.same()
+            return
+        }
+    }
+    if !r.p.initial_before.search(k, w.text[..from], mut w.inner) {
+        // After a small word or a figure: "an A. Then".
+        if past_blanks(k, w.text[..from], 0) < from && !r.p.opening_before.search(k, w.text[..from], mut w.inner) {
+            w.same()
+            return
+        }
+        if !run_follows {                                    // "A. Smith" alone at the start is too uncertain
+            w.same()
+            return
+        }
+    } else if w.inner.has(1) && !run_follows {               // "by T. R. Hale": a run of initials needs no name before
+        let word = w.text[w.inner.start(1)..w.inner.end(1)]
+        if !ascii_upper(word[0]) || r.labelled.has_chars(k, word, true) || r.cardinal_after.has_chars(k, word, true) {
+            w.same()
+            return
+        }
+    }
+    w.out.push(' ')
+    w.spelled_group(1)
+    w.out.push(' ')
+}
+
+/// "U.S.", "e.g.", "p.m.": letters with full stops.
+fn dotted_letters(d: Data, mut w: Work) {
+    let letters: Vec<u32> = [ascii_up(c) for c in w.group(0) if c != '.']
+    w.out.push(' ')
+    if letters.len() == 2 && letters[0] == 'E' && letters[1] == 'G' {
+        w.say("for example")
+    } else if letters.len() == 2 && letters[0] == 'I' && letters[1] == 'E' {
+        w.say("that is")
+    } else {
+        w.spelled(letters)
+    }
+    if opens_sentence(d, w.text, w.m.end(0)) { w.say(" .") }
+    w.out.push(' ')
+}
+
+fn low_is(text: [u32], word: str) -> bool {
+    let b: [u8] = word
+    if text.len() != b.len() { return false }
+    for i in 0..b.len() { if ascii_low(text[i]) != b[i].to_u32() { return false } }
+    true
+}
+
+/// "Dr.", "St.", "etc.", "no. 5": an abbreviation said as its words, where the letter case, the full stop
+/// and what follows show that it is one.
+/// Whether two letters each with a full stop stand together somewhere, as in "e.g.".
+fn two_dotted(text: [u32]) -> bool {
+    for i in 3..text.len() {
+        if text[i] == '.' && text[i - 2] == '.' && ascii_letter(text[i - 1]) && ascii_letter(text[i - 3]) { return true }
+    }
+    false
+}
+
+/// Whether a capital letter stands right before a full stop somewhere: without one there is no initial.
+fn capital_then_stop(text: [u32]) -> bool {
+    for i in 1..text.len() { if text[i] == '.' && ascii_upper(text[i - 1]) { return true } }
+    false
+}
+
+/// Every word of up to six letters that is an abbreviation, with the full stop after it, goes through
+/// `abbreviation`. The reference finds the words with the pattern
+/// `\b([A-Za-z]{1,6})\b(\.?)(?![A-Za-z'’])`; this finds the same ones by hand, since nearly every word of a
+/// text is a candidate and nearly none is an abbreviation. Nothing is written until one is.
+fn abbreviations(d: Data, mut w: Work) {
+    let k = d.chars
+    let n = w.text.len()
+    let copied: u64 = 0
+    let any = false
+    let i: u64 = 0
+    while i < n {
+        // A word starts here: a letter with no letter, digit or "_" before it.
+        if !ascii_letter(w.text[i]) || (i > 0 && k.is_word(w.text[i - 1])) {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < n && ascii_letter(w.text[i]) { i += 1 }
+        // The same must hold after it, or the pattern finds nothing in this run of letters.
+        if i - from > 6 || (i < n && k.is_word(w.text[i])) {
+            while i < n && k.is_word(w.text[i]) { i += 1 }
+            continue
+        }
+        let word_end = i
+        let stop = i < n && w.text[i] == '.' && !(i + 1 < n && follows_word(w.text[i + 1]))
+        if !stop && i < n && follows_word(w.text[i]) { continue }
+        let token = w.text[from..word_end]
+        let saint = (low_is(token, "st") || low_is(token, "dr")) && ascii_upper(token[0])
+        if !saint && d.rules.abbreviations.find_chars(k, token, true) == NONE { continue }
+        if stop { i += 1 }
+        if !any {
+            w.out.clear()
+            any = true
+        }
+        for j in copied..from { w.out.push(w.text[j]) }
+        w.m.put(0, from, i)
+        w.m.put(1, from, word_end)
+        w.m.put(2, word_end, i)
+        abbreviation(d, mut w)
+        copied = i
+    }
+    if !any { return }
+    for j in copied..n { w.out.push(w.text[j]) }
+    w.written()
+}
+
+/// A letter or an apostrophe: after these a word is not at its end ("don" in "don't").
+@inline fn follows_word(c: u32) -> bool { ascii_letter(c) || c == '\'' || c == 0x2019 }
+
+fn abbreviation(d: Data, mut w: Work) {
+    let k = d.chars
+    let r = d.rules
+    let from = w.m.start(0)
+    let end = w.m.end(0)
+    let token = w.group(1)
+    let row = r.abbreviations.find_chars(k, token, true)
+    let saint = (low_is(token, "st") || low_is(token, "dr")) && ascii_upper(token[0])
+    if row == NONE && !saint {
+        w.same()
+        return
+    }
+    let stop = w.m.len(2) > 0
+    let n = w.text.len()
+    // The word or the digit that follows.
+    let next = past_blanks(k, w.text, end)
+    let next_end = past_letters(w.text, next)
+    let digit_next = next_end == next && next < n && k.is_decimal(w.text[next])
+    let has_next = next_end > next || digit_next
+    let capital_next = next_end > next && ascii_upper(w.text[next])
+    let nothing_follows = next == n
+    if saint {
+        // A name before: a capital, small letters, then blanks.
+        let at = from
+        while at > 0 && k.is_space(w.text[at - 1]) { at -= 1 }
+        let small = at
+        while small > 0 && ascii_lower(w.text[small - 1]) { small -= 1 }
+        let capital_before = at < from && small < at && small > 0 && ascii_upper(w.text[small - 1])
+        let street = low_is(token, "st")
+        if capital_next && (stop || !street || !capital_before) {
+            w.say(if street { " saint " } else { " doctor " })   // "St. Mary's", "St Heliers"; "Main St" stays
+        } else if capital_before && stop {
+            w.say(if street { " street" } else { " drive" })
+            w.say(if nothing_follows { " ." } else { " " })
+        } else {
+            w.same()
+        }
+        return
+    }
+    let entry = r.abbreviation_rows[row.to_u64()]
+    let number_next = digit_next || (next_end > next && r.page_like.has_chars(k, token, true) && r.number_names.has_chars(k, w.text[next..next_end], true))
+    let estimated = false
+    if entry.when == WHEN_TITLE {
+        if !(ascii_upper(token[0]) && (capital_next || stop)) {
+            w.same()
+            return
+        }
+    } else if entry.when == WHEN_NUMBER {
+        // The word before, perhaps with a full stop of its own.
+        let at = from
+        while at > 0 && k.is_space(w.text[at - 1]) { at -= 1 }
+        let spaced = at < from
+        if at > 0 && w.text[at - 1] == '.' { at -= 1 }
+        let word = at
+        while word > 0 && ascii_letter(w.text[word - 1]) { word -= 1 }
+        let numbered = low_is(token, "no") && spaced && word < at && r.numbered.has_chars(k, w.text[word..at], true)
+        if !(stop && (number_next || numbered)) {
+            w.same()
+            return
+        }
+    } else if !stop || (entry.when == WHEN_SMALL && all_capitals(token)) {
+        w.same()
+        return
+    } else if !ascii_upper(token[0]) && !number_next && also_a_word(token) {
+        // "max. load" and "est. time" are the abbreviation, "he sat." is not.
+        if !((low_is(token, "max") || low_is(token, "min") || low_is(token, "est")) && has_next && ascii_lower(w.text[next])) {
+            w.same()
+            return
+        }
+    }
+    if low_is(token, "est") && !number_next { estimated = true }   // "Est. arrival"; "est. 1885" is "established"
+    let ends_sentence = entry.when != WHEN_TITLE && (nothing_follows || (capital_next && r.sentence_starters.has_chars(k, w.text[next..next_end], true)))
+    w.out.push(' ')
+    if estimated { w.say("estimated") } else { copy(mut w.out, entry.words) }
+    w.say(if ends_sentence { " . " } else { " " })
+}
+
+fn all_capitals(token: [u32]) -> bool {
+    for c in token { if !ascii_upper(c) { return false } }
+    true
+}
+
+fn also_a_word(token: [u32]) -> bool {
+    for word in ["mar", "sun", "sat", "jan", "dec", "max", "min", "est", "no"] { if low_is(token, word) { return true } }
+    false
+}
+
+/// Letters inside a code that are a word to say, not letters to name: SAVE-20.
+fn reads_as_word(d: Data, letters: [u32]) -> bool {
+    if letters.len() < 3 || !d.is_word_text(letters, true, "") { return false }
+    if letters.len() > 3 { return true }
+    for ending in ["s", "es", "ed", "ing"] { if d.is_word_text(letters, true, ending) { return true } }
+    false
+}
+
+/// Letters and digits written together: B12, 14C, X7K, PS5. A single letter is always named; it is never
+/// the article "a".
+fn glued(d: Data, mut w: Work) {
+    let k = d.chars
+    let end = w.m.end(0)
+    let i = w.m.start(0)
+    while i < end {
+        let to = i
+        w.out.push(' ')
+        if ascii_digit(w.text[i]) {
+            while to < end && ascii_digit(w.text[to]) { to += 1 }
+            if short_number(w.text[i..to]) { cardinal_text(k, w.text[i..to], mut w.out) } else { digits(k, w.text[i..to], "zero", mut w.out) }
+        } else {
+            while to < end && ascii_letter(w.text[to]) { to += 1 }
+            let run = w.text[i..to]
+            if run.len() == 1 || ((all_capitals(run) || run.len() <= 3) && !reads_as_word(d, run)) {
+                w.out.push(SPELL)
+                copy(mut w.out, run)
+                w.out.push(END)
+            } else {
+                copy(mut w.out, run)
+            }
+        }
+        i = to
+    }
+    w.out.push(' ')
+}
+
+/// A number that no rule before has read: a reference read digit by digit, a year, or an amount.
+fn number(d: Data, mut w: Work) {
+    let k = d.chars
+    let r = d.rules
+    let from = w.m.start(0)
+    let end = w.m.end(0)
+    let plain: Vec<u32> = []
+    let whole = true
+    for i in from..end {
+        if w.text[i] == ',' || w.text[i] == '.' { whole = false }
+        if w.text[i] != ',' { plain.push(w.text[i]) }
+    }
+    w.out.push(' ')
+    if whole && plain[0] != '0' && plain.len() > 2 {
+        let kind = identifier(d, w.text, from)
+        let limit: u64 = if kind == SAYS_PHONE || kind == SAYS_PIN { 3 } else if kind == SAYS_STRONG || kind == SAYS_ENTER { 4 } else if kind == SAYS_WEAK { 5 } else { 7 }
+        let n = plain.len()
+        let thousands = plain[n - 1] == '0' && plain[n - 2] == '0' && plain[n - 3] == '0'
+        if n >= limit && !(kind == SAYS_NOTHING && thousands) && !(kind == SAYS_ENTER && n == 4 && value(k, plain) >= 1900 && value(k, plain) <= 2099)
+                && !((kind == SAYS_NOTHING || kind == SAYS_PHONE || kind == SAYS_WEAK) && counted(d, w.text, end)) {
+            digits(k, plain, if kind == SAYS_PHONE { "oh" } else { "zero" }, mut w.out)   // a reference, not an amount
+            w.out.push(' ')
+            return
+        }
+    }
+    if whole && plain.len() == 4 && plain[0] != '0' {
+        let n = value(k, plain)
+        // The last word in the 24 characters before.
+        let low = if from > 24 { from - 24 } else { 0 }
+        let to = from
+        while to > low && !ascii_letter(w.text[to - 1]) { to -= 1 }
+        let at = to
+        while at > low && ascii_letter(w.text[at - 1]) { at -= 1 }
+        let dated = at < to && (r.year_context.has_chars(k, w.text[at..to], true) || r.months.has_chars(k, w.text[at..std.num.min(to, at + 3)], true))
+        let after = word_after(k, w.text, end)
+        let plural = false
+        if after.len() > 0 {
+            let word: Vec<u8> = [ascii_low(w.text[i]).to_u8() for i in after.from..after.to]
+            plural = (word.len() >= 2 && ends(word, "s") && !ends(word, "ss")) || ends(word, "people") || ends(word, "men") || ends(word, "children")
+                || ends(word, "feet") || ends(word, "miles")
+        }
+        // Capitals before: RTX 4070, ISO 9001.
+        let model = false
+        if from > 0 && w.text[from - 1] == ' ' {
+            let first = from - 1
+            while first > 0 && ascii_upper(w.text[first - 1]) { first -= 1 }
+            let size = from - 1 - first
+            model = size >= 2 && size <= 5 && !(first > 0 && ascii_letter(w.text[first - 1])) && !r.capital_words.has_chars(k, w.text[first..from - 1], false)
+        }
+        if model && !plural {
+            pairs(n, mut w.out)
+            w.out.push(' ')
+            return
+        }
+        if (n >= 1100 && n <= 1999) || (n >= 2000 && n <= 2099 && (dated || !plural)) || (n > 1000 && n < 1100 && dated && !plural) {   // "in 1066"
+            year(n, mut w.out)
+            w.out.push(' ')
+            return
+        }
+    }
+    number_words(k, w.text[from..end], mut w.out)
+    w.out.push(' ')
+}
+
+fn spaced_comparison(d: Data, mut w: Work) {
+    compared(mut w, if has_char(w.group(0), '<') { "less than" } else { "greater than" })
+}
+
+/// A sign said as a word: "&" and, "%" percent, "≥" greater than or equal to.
+fn symbol(d: Data, mut w: Work) {
+    let c = w.text[w.m.start(0)]
+    if c == 0x2265 {
+        compared(mut w, "greater than or equal to")
+    } else if c == 0x2264 {
+        compared(mut w, "less than or equal to")
+    } else if c == 0x2260 {
+        compared(mut w, "not equal to")
+    } else {
+        w.out.push(' ')
+        w.say(if c == '&' { "and" } else if c == '@' { "at" } else if c == '+' { "plus" } else if c == '=' { "equals" } else if c == '%' { "percent" } else if c == 0xD7 { "times" } else if c == 0xF7 { "divided by" } else if c == 0xB1 { "plus or minus" } else if c == 0xA9 { "copyright" } else if c == 0xA7 { "section" } else if c == 0xB0 { "degrees" } else if c == 0x2248 { "approximately" } else if c == 0x221E { "infinity" } else if c == 0x221A { "square root of" } else { "pi" })
+        w.out.push(' ')
+    }
+}

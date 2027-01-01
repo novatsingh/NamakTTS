@@ -1,0 +1,442 @@
+/// Frames to sound: a pulse train at the pitch and noise, each shaped by its frame's filter, 256 samples a frame.
+namespace voca
+
+pub const HOP: u64 = 256
+/// Zeros kept before the first sample in each buffer, for the windows that start before the sentence.
+pub const FRONT: u64 = 256
+/// Samples kept after the last one, for the windows that end after the sentence.
+const TAIL: u64 = 512
+/// Numbers in the harmonic filter that describe what follows a pulse and what comes before it, and in the noise filter.
+const CAUSAL: u64 = 80
+const ANTI: u64 = 16
+const NOISE: u64 = 32
+/// The harmonics stop at this share of the sample rate, in Hz.
+const TOP: f32 = 11280.0
+/// What a filter's size is kept within: `e^-14` and `e^6`.
+const LEAST: f32 = 8.315287e-7
+const MOST: f32 = 403.4288
+
+/// How the two sources become sound.
+@derive(Copy, Eq) pub enum Synth {
+    /// As the original does: the noise in windows of 256 samples, 64 apart, on its own.
+    Exact
+    /// The noise written into the pulses' windows of 512 samples, 128 apart, so that each window takes one
+    /// transform back. The noise's loudness then moves half as often.
+    Merged
+}
+
+/// A filter's spectrum as logarithm and angle, for one frame.
+struct Spectrum { re: Vec<f32>, im: Vec<f32> }
+
+fn Spectrum.new(m: u64) -> Spectrum { Spectrum { re: zeros(2 * m), im: zeros(2 * m) } }
+
+/// A frame's filter ready to multiply by: for each part of the spectrum its size, and the cosine and sine of its
+/// angle. The harmonic filter's is the square root of the filter, because a half frame's filter lies halfway
+/// between two frames' and so is the product of their roots.
+struct Root { size: Vec<f32>, cos: Vec<f32>, sin: Vec<f32> }
+
+fn Root.new(m: u64) -> Root { Root { size: zeros(m + 8), cos: zeros(m + 8), sin: zeros(m + 8) } }
+
+/// Working space for one task's sound, and where a sentence has got to.
+pub struct Sound {
+    big: Fft, small: Fft
+    pulses: Vec<f32>
+    /// The sound, after `FRONT` unused samples.
+    wave: Vec<f32>
+    way: Synth
+    /// The noise, as the spectrum of each window of it under the window: `period` windows, `part` real parts
+    /// and `part` imaginary parts each. The noise goes round: after the last window comes the first.
+    hiss: Vec<f32>, period: u64, part: u64
+    /// The harmonic filters of the frame `filtered` and of the one after, even frames in the first, and the noise
+    /// filter of the frame `hissed`.
+    filters: Vec<Root>, soft: Root
+    filtered: u64, hissed: u64
+    spectrum: Spectrum
+    /// A window of pulses as a spectrum, and room for a filter and for a filtered spectrum.
+    x: Vec<f32>, pulse_re: Vec<f32>, pulse_im: Vec<f32>, re: Vec<f32>, im: Vec<f32>, gain_re: Vec<f32>, gain_im: Vec<f32>
+    /// How far each part has got: frames of pulses, and windows of the two filters.
+    drawn: u64, harmonic: u64, noise: u64
+    /// The pulse train's position within its cycle.
+    phase: f64
+    /// The frame the sound starts at.
+    first: u64
+    /// Whether the loops below take eight numbers at a time, which gives the same numbers as four.
+    wide: bool
+}
+
+/// `noise` is one number a sample, a whole number of frames, and is gone round as often as a sentence needs.
+pub fn Sound.new(noise: [f32]) -> Sound needs { Dsp } { Sound.of(noise, .Exact) }
+
+pub fn Sound.of(noise: [f32], way: Synth) -> Sound needs { Dsp } {
+    let room = FRONT + MOST_FRAMES * HOP + TAIL
+    let big = Fft.new(256)
+    let small = Fft.new(128)
+    // The noise's windows are a quarter of their length apart.
+    let m = if way == .Exact { 128u64 } else { 256 }
+    let part = m + 4
+    let period = noise.len() / (m / 2)
+    assert noise.len() % HOP == 0 && period > 0
+    let hiss = zeros(period * 2 * part)
+    let x = zeros(2 * m)
+    let re = zeros(part)
+    let im = zeros(part)
+    for j in 0..period {
+        // Window `j` is centred on sample `j * m / 2`.
+        for i in 0..2 * m { x[i] = noise[(j * m / 2 + noise.len() - m + i) % noise.len()] }
+        if way == .Exact { small.windowed(x, mut re, mut im) } else { big.windowed(x, mut re, mut im) }
+        copy(re, mut hiss[j * 2 * part..])
+        copy(im, mut hiss[j * 2 * part + part..])
+    }
+    Sound {
+        big, small, pulses: zeros(room), wave: zeros(room), way, hiss, period, part,
+        filters: [Root.new(256), Root.new(256)], soft: Root.new(256), filtered: 0, hissed: 0, spectrum: Spectrum.new(256),
+        x: zeros(512), pulse_re: zeros(264), pulse_im: zeros(264), re: zeros(264), im: zeros(264), gain_re: zeros(264), gain_im: zeros(264),
+        drawn: 0, harmonic: 0, noise: 0, phase: 0.0, first: 0, wide: Dsp.narrow() == 0,
+    }
+}
+
+/// Gets ready for a sentence of `n` frames. The frames before `first` are left silent, to skip a pause the
+/// sentence starts with.
+pub fn Sound.start(mut s: Sound, first: u64, n: u64) {
+    let samples = n * HOP
+    zero(mut s.wave[0..FRONT + samples + TAIL])
+    zero(mut s.pulses[first * HOP..first * HOP + FRONT])
+    zero(mut s.pulses[FRONT + samples..FRONT + samples + TAIL])
+    s.first = first
+    s.drawn = first
+    s.harmonic = 2 * first
+    s.noise = 4 * first
+    s.phase = 0.0
+    s.filtered = std.u64.MAX
+    s.hissed = std.u64.MAX
+}
+
+/// For a sentence started as one of `from` frames that turns out to have `n`.
+pub fn Sound.grow(mut s: Sound, from: u64, n: u64) {
+    zero(mut s.wave[FRONT + from * HOP + TAIL..FRONT + n * HOP + TAIL])
+    zero(mut s.pulses[FRONT + n * HOP..FRONT + n * HOP + TAIL])
+}
+
+/// The logarithm of a frame's pitch in Hz, kept between 50 and 600 Hz, from what the prosody stack gives.
+fn tone(pitch: f32) -> f64 { std.num.clamp(200.0 * pitch.exp(), 50.0, 600.0).to_f64().ln() }
+
+/// One frame of the pulse train: every harmonic of the pitch below `TOP` at equal strength, with unit power. The
+/// pitch glides from this frame's to the next one's.
+fn Sound.draw(mut s: Sound, f: Frames, n: u64, frame: u64) {
+    let from = tone(f.prosody[frame])
+    let glide = ((tone(f.prosody[std.num.min(frame + 1, n - 1)]) - from) / HOP.to_f64()).exp()
+    let at = FRONT + frame * HOP
+    s.phase = if s.wide { pulses8(from.exp(), glide, s.phase, mut s.pulses[at..at + HOP]) } else { pulses(from.exp(), glide, s.phase, mut s.pulses[at..at + HOP]) }
+}
+
+/// Fills `out` with pulses whose pitch starts at `start` Hz and grows by `glide` each sample, from the place
+/// `from` within a cycle. Returns the place at the end.
+fn pulses(start: f64, glide: f64, from: f64, mut out: [f32]) -> f64 {
+    let pi = all(3.14159265)
+    // Adding and taking off this rounds to a whole number.
+    let magic = all(12582912.0)
+    // Within four samples the pitch is the first one's times powers of the glide, and the phase the first
+    // one's plus the pitch times sums of those powers, so only one sample in four waits on the one before.
+    let powers = [1.0f64, glide, glide * glide, glide * glide * glide]
+    let sums = [0.0f64; 4]
+    let sum = 0.0
+    for i in 0..4 {
+        sum += powers[i] / 24000.0
+        sums[i] = sum
+    }
+    let fourth = powers[2] * powers[2]
+    let pitch = start
+    let phase = from
+    for g in 0..out.len() / 4 {
+        // The phase is kept in 64 bits. Counted from the nearest pulse, 32 are enough for the rest.
+        let phases = [0.0f32; 4]
+        let pitches = [0.0f32; 4]
+        for i in 0..4 {
+            let now = phase + pitch * sums[i]
+            // The nearest whole number, without `round`: on x86 that is a branch which goes either way.
+            phases[i] = (now - (now + 0.5).floor()).to_f32()
+            pitches[i] = (pitch * powers[i]).to_f32()
+        }
+        phase += pitch * sums[3]
+        pitch *= fourth
+        let near = std.simd.f32x4.from_array(phases)
+        let pitches = std.simd.f32x4.from_array(pitches)
+        // The pitch is never over 600 Hz, so there is always more than one harmonic.
+        let harmonics = all(TOP) / pitches
+        let whole = harmonics.to_i32().to_f32()
+        let (half_cos, half_sin) = swing(pi * near)
+        // The next harmonic's angle less its whole turns, from half of it.
+        let next = (whole + all(1.0)) * near
+        let (c, d) = swing(pi * (next - ((next + magic) - magic)))
+        let (cos, sin) = (c * c - d * d, all(2.0) * c * d)
+        let under = all(2.0) * half_sin
+        // The sum of `whole` cosines, `sin((2 whole + 1) pi near) / (2 sin(pi near)) - 1/2`, which is `whole`
+        // itself where they all peak together.
+        let core = std.simd.f32x4.select(under.abs() < all(1e-7), whole, (sin * half_cos - cos * half_sin) / under - all(0.5))
+        // The next harmonic fades in as the pitch falls.
+        (mla(harmonics - whole, cos, core) * (pitches * all(2.0 / TOP)).sqrt()).store_slice(mut out, g * 4)
+    }
+    phase - phase.floor()
+}
+
+/// `pulses` for a processor with registers of eight numbers and little room to look ahead: the same arithmetic
+/// for each sample, but one short step at a time over the whole frame, since such a processor starts on the
+/// next samples only once most of a long step is done.
+fn pulses8(start: f64, glide: f64, from: f64, mut out: [f32]) -> f64 {
+    assert out.len() == 256
+    let magic = all8(12582912.0)
+    let powers = [1.0f64, glide, glide * glide, glide * glide * glide]
+    let sums = [0.0f64; 4]
+    let sum = 0.0
+    for i in 0..4 {
+        sum += powers[i] / 24000.0
+        sums[i] = sum
+    }
+    let fourth = powers[2] * powers[2]
+    let (powers4, sums4) = (std.simd.f64x4.from_array(powers), std.simd.f64x4.from_array(sums))
+    // Adding and taking off 2^52 rounds to a whole number.
+    let big = std.simd.f64x4.splat(4503599627370496.0)
+    let pitch = start
+    let phase = from
+    // A frame's worth each, `HOP`: an array's length has to be written out.
+    let (near, pitches, harmonics, next) = ([0.0f32; 256], [0.0f32; 256], [0.0f32; 256], [0.0f32; 256])
+    let (half_cos, half_sin, c, d) = ([0.0f32; 256], [0.0f32; 256], [0.0f32; 256], [0.0f32; 256])
+    for g in 0..HOP / 4 {
+        let now = std.simd.f64x4.splat(phase) + std.simd.f64x4.splat(pitch) * sums4
+        // `floor(now + 0.5)`: the rounded sum, less one where rounding went up.
+        let up = now + std.simd.f64x4.splat(0.5)
+        let whole = (up + big) - big
+        let turns = (now - std.simd.f64x4.select(whole > up, whole - std.simd.f64x4.splat(1.0), whole)).to_array()
+        let rates = (std.simd.f64x4.splat(pitch) * powers4).to_array()
+        // Written four at a time: one number at a time, the writing is what the loop waits for.
+        std.simd.f32x4.from_array([turns[0].to_f32(), turns[1].to_f32(), turns[2].to_f32(), turns[3].to_f32()]).store_slice(mut near, g * 4)
+        std.simd.f32x4.from_array([rates[0].to_f32(), rates[1].to_f32(), rates[2].to_f32(), rates[3].to_f32()]).store_slice(mut pitches, g * 4)
+        phase += pitch * sums[3]
+        pitch *= fourth
+    }
+    for g in 0..HOP / 8 {
+        let at = g * 8
+        let harmonic = all8(TOP) / lanes8(pitches, at)
+        let turn = (harmonic.to_i32().to_f32() + all8(1.0)) * lanes8(near, at)
+        harmonic.store_slice(mut harmonics, at)
+        (turn - ((turn + magic) - magic)).store_slice(mut next, at)
+    }
+    swings(near, mut half_cos, mut half_sin)
+    swings(next, mut c, mut d)
+    for g in 0..HOP / 8 {
+        let at = g * 8
+        let (c, d, half_cos, half_sin) = (lanes8(c, at), lanes8(d, at), lanes8(half_cos, at), lanes8(half_sin, at))
+        let harmonics = lanes8(harmonics, at)
+        let whole = harmonics.to_i32().to_f32()
+        let (cos, sin) = (c * c - d * d, all8(2.0) * c * d)
+        let under = all8(2.0) * half_sin
+        let core = std.simd.f32x8.select(under.abs() < all8(1e-7), whole, (sin * half_cos - cos * half_sin) / under - all8(0.5))
+        (mla8(harmonics - whole, cos, core) * (lanes8(pitches, at) * all8(2.0 / TOP)).sqrt()).store_slice(mut out, at)
+    }
+    phase - phase.floor()
+}
+
+/// The cosine and sine of half a turn times each of `x`.
+fn swings(x: [f32], mut cos: [f32], mut sin: [f32]) {
+    let n = x.len()
+    assert cos.len() == n && sin.len() == n && n % 8 == 0
+    let pi = all8(3.14159265)
+    for g in 0..n / 8 {
+        let (c, s) = swing8(pi * lanes8(x, g * 8))
+        c.store_slice(mut cos, g * 8)
+        s.store_slice(mut sin, g * 8)
+    }
+}
+
+/// The filter a spectrum is multiplied by, from two frames' roots and the loudness: the product of the roots,
+/// its size kept within what the model was trained with. Fills whole groups of four.
+fn between(a: Root, b: Root, loud: f32, mut gain_re: [f32], mut gain_im: [f32], wide: bool) {
+    let n = gain_re.len()
+    let (size_a, cos_a, sin_a, size_b, cos_b, sin_b) = (a.size[0..n], a.cos[0..n], a.sin[0..n], b.size[0..n], b.cos[0..n], b.sin[0..n])
+    assert gain_im.len() == n
+    let power = loud.exp()
+    let louder = all(power)
+    let eights = if wide { n / 8 } else { 0 }
+    for i in 0..eights {
+        let at = i * 8
+        let size = std.simd.f32x8.min(std.simd.f32x8.max(lanes8(size_a, at) * lanes8(size_b, at) * all8(power), all8(LEAST)), all8(MOST))
+        let (ca, sa, cb, sb) = (lanes8(cos_a, at), lanes8(sin_a, at), lanes8(cos_b, at), lanes8(sin_b, at))
+        (size * (ca * cb - sa * sb)).store_slice(mut gain_re, at)
+        (size * mla8(ca, sb, sa * cb)).store_slice(mut gain_im, at)
+    }
+    for i in eights * 2..n / 4 {
+        let at = i * 4
+        let size = least(most(lanes(size_a, at) * lanes(size_b, at) * louder, all(LEAST)), all(MOST))
+        let (ca, sa, cb, sb) = (lanes(cos_a, at), lanes(sin_a, at), lanes(cos_b, at), lanes(sin_b, at))
+        (size * (ca * cb - sa * sb)).store_slice(mut gain_re, at)
+        (size * mla(ca, sb, sa * cb)).store_slice(mut gain_im, at)
+    }
+}
+
+/// The same from one frame's whole filter.
+fn within(a: Root, loud: f32, mut gain_re: [f32], mut gain_im: [f32], wide: bool) {
+    let n = gain_re.len()
+    let (sizes, cos, sin) = (a.size[0..n], a.cos[0..n], a.sin[0..n])
+    assert gain_im.len() == n
+    let power = loud.exp()
+    let louder = all(power)
+    let eights = if wide { n / 8 } else { 0 }
+    for i in 0..eights {
+        let at = i * 8
+        let size = std.simd.f32x8.min(std.simd.f32x8.max(lanes8(sizes, at) * all8(power), all8(LEAST)), all8(MOST))
+        (size * lanes8(cos, at)).store_slice(mut gain_re, at)
+        (size * lanes8(sin, at)).store_slice(mut gain_im, at)
+    }
+    for i in eights * 2..n / 4 {
+        let at = i * 4
+        let size = least(most(lanes(sizes, at) * louder, all(LEAST)), all(MOST))
+        (size * lanes(cos, at)).store_slice(mut gain_re, at)
+        (size * lanes(sin, at)).store_slice(mut gain_im, at)
+    }
+}
+
+/// A filter's root from its spectrum `re`, `im`, for whole groups of four up to `n`: `e^(share * re)` and the
+/// cosine and sine of `share * im`. A share of a half gives the filter's square root.
+fn rooted(re: [f32], im: [f32], n: u64, share: f32, mut sizes: [f32], mut cos: [f32], mut sin: [f32], wide: bool) {
+    assert re.len() >= n && im.len() >= n && sizes.len() >= n && cos.len() >= n && sin.len() >= n
+    let eights = if wide { n / 8 } else { 0 }
+    // Two loops, for the reason `pulses8` gives.
+    for i in 0..eights { exp8(lanes8(re, i * 8) * all8(share)).store_slice(mut sizes, i * 8) }
+    for i in 0..eights {
+        let at = i * 8
+        let (c, s) = turn8(lanes8(im, at) * all8(share))
+        c.store_slice(mut cos, at)
+        s.store_slice(mut sin, at)
+    }
+    for i in eights * 2..n / 4 {
+        let at = i * 4
+        exp(lanes(re, at) * all(share)).store_slice(mut sizes, at)
+        let (c, s) = turn(lanes(im, at) * all(share))
+        c.store_slice(mut cos, at)
+        s.store_slice(mut sin, at)
+    }
+}
+
+/// Makes `to` the root of the filter `h`, one frame's `causal` and `anti` numbers.
+fn Root.of(mut to: Root, mut fft: Fft, h: [f32], causal: u64, anti: u64, share: f32, mut x: [f32], mut at: Spectrum, wide: bool) needs { Dsp } {
+    spectrum(mut fft, h, causal, anti, mut x, mut at)
+    rooted(at.re, at.im, fft.m + 4, share, mut to.size, mut to.cos, mut to.sin, wide)
+}
+
+/// The spectrum of a frame's filter `h`, as logarithm and angle: its first `causal` numbers are the start of a
+/// cepstrum and the `anti` after them its end, backwards, each scaled down the further out it is.
+fn spectrum(mut fft: Fft, h: [f32], causal: u64, anti: u64, mut x: [f32], mut to: Spectrum) needs { Dsp } {
+    zero(mut x)
+    for i in 0..causal { x[i] = h[i] / (1.0 + i.to_f32() / 4.0) }
+    x[0] = h[0] * 2.0
+    for i in 0..anti { x[x.len() - 1 - i] = h[causal + i] / (1.0 + (i + 1).to_f32() / 4.0) }
+    fft.forward(x, mut to.re, mut to.im)
+}
+
+/// Makes the sound of every frame before `upto` final. The frames' filters must be known up to `upto + 1` and
+/// their pitch up to `upto + 2`, or to the end of the sentence of `n` frames. The pulses and their filters are
+/// taken `lead` frames further than the noise, which needs the frames known that much further. With a lead of
+/// one, every sample gets all of its pulses before any of its noise from a later call, so sound made in many
+/// pieces is added up in the same order as sound made in one.
+pub fn Sound.ahead(mut s: Sound, m: Model, f: Frames, n: u64, upto: u64, lead: u64) needs { Dsp } {
+    let led = std.num.min(n, upto + lead)
+    while s.drawn < std.num.min(n, led + 2) {
+        s.draw(f, n, s.drawn)
+        s.drawn += 1
+    }
+    let wide = HARMONIC
+    let merged = s.way != .Exact
+    while s.harmonic < 2 * led + 2 {
+        let j = s.harmonic
+        let sub = std.num.min(j, 2 * n - 1)
+        let frame = sub / 2
+        // In the last frame there is no next one, and the filter stays.
+        let after = std.num.min(frame + 1, n - 1)
+        if s.filtered != frame {
+            if s.filtered == std.u64.MAX || s.filtered + 1 != frame {
+                s.filters[frame % 2].of(mut s.big, f.harmonic[frame * wide..], CAUSAL, ANTI, 0.5, mut s.x, mut s.spectrum, s.wide)
+            }
+            if after != frame {
+                s.filters[after % 2].of(mut s.big, f.harmonic[after * wide..], CAUSAL, ANTI, 0.5, mut s.x, mut s.spectrum, s.wide)
+            }
+            s.filtered = frame
+        }
+        // Each half frame has its own loudness. The second half's filter lies halfway to the next frame's.
+        between(s.filters[frame % 2], s.filters[(if sub % 2 == 0 { frame } else { after }) % 2], f.harmonic[frame * wide + CAUSAL + ANTI + sub % 2], mut s.gain_re[0..260], mut s.gain_im[0..260], s.wide)
+        s.big.windowed(s.pulses[j * 128..j * 128 + 512], mut s.pulse_re, mut s.pulse_im)
+        filtered(s.gain_re[0..260], s.gain_im[0..260], s.pulse_re[0..260], s.pulse_im[0..260], mut s.re[0..260], mut s.im[0..260])
+        if merged {
+            // The noise goes into the same window, with its frame's filter and the loudness of the two quarter
+            // frames either side of the window's middle.
+            if s.hissed != frame {
+                s.soft.of(mut s.big, f.noise[frame * HISS..], NOISE, 0, 1.0, mut s.x, mut s.spectrum, s.wide)
+                s.hissed = frame
+            }
+            let after = std.num.min(2 * j, 4 * n - 1)
+            let before = if j == 0 { 0 } else { std.num.min(2 * j - 1, 4 * n - 1) }
+            let loud = 0.5 * (f.noise[before / 4 * HISS + NOISE + before % 4] + f.noise[after / 4 * HISS + NOISE + after % 4])
+            within(s.soft, loud, mut s.gain_re[0..260], mut s.gain_im[0..260], s.wide)
+            let window = j % s.period * 520
+            and_filtered(s.gain_re[0..260], s.gain_im[0..260], s.hiss[window..window + 260], s.hiss[window + 260..window + 520], mut s.re[0..260], mut s.im[0..260])
+        }
+        Sound.lay(mut s.big, s.re, mut s.im, mut s.x, mut s.wave[j * 128..j * 128 + 512], j - 2 * s.first, 128)
+        s.harmonic += 1
+    }
+    if merged { return }
+    let wide = HISS
+    while s.noise < 4 * upto + 2 {
+        let j = s.noise
+        let sub = std.num.min(j, 4 * n - 1)
+        let frame = sub / 4
+        if s.hissed != frame {
+            s.soft.of(mut s.small, f.noise[frame * wide..], NOISE, 0, 1.0, mut s.x[0..256], mut s.spectrum, s.wide)
+            s.hissed = frame
+        }
+        // The frame's four windows differ only in loudness.
+        within(s.soft, f.noise[frame * wide + NOISE + sub % 4], mut s.gain_re[0..132], mut s.gain_im[0..132], s.wide)
+        let window = j % s.period * 264
+        let at = FRONT - 128 + j * 64
+        filtered(s.gain_re[0..132], s.gain_im[0..132], s.hiss[window..window + 132], s.hiss[window + 132..window + 264], mut s.re[0..132], mut s.im[0..132])
+        Sound.lay(mut s.small, s.re, mut s.im, mut s.x, mut s.wave[at..at + 256], j - 4 * s.first, 64)
+        s.noise += 1
+    }
+}
+
+/// A source's spectrum `from_re`, `from_im` times a filter's, into `re` and `im`.
+fn filtered(gain_re: [f32], gain_im: [f32], from_re: [f32], from_im: [f32], mut re: [f32], mut im: [f32]) {
+    let n = re.len()
+    assert gain_re.len() == n && gain_im.len() == n && from_re.len() == n && from_im.len() == n && im.len() == n
+    for i in 0..n {
+        re[i] = from_re[i] * gain_re[i] - from_im[i] * gain_im[i]
+        im[i] = from_re[i] * gain_im[i] + from_im[i] * gain_re[i]
+    }
+}
+
+/// The same, added to what `re` and `im` hold.
+fn and_filtered(gain_re: [f32], gain_im: [f32], from_re: [f32], from_im: [f32], mut re: [f32], mut im: [f32]) {
+    let n = re.len()
+    assert gain_re.len() == n && gain_im.len() == n && from_re.len() == n && from_im.len() == n && im.len() == n
+    for i in 0..n {
+        re[i] += from_re[i] * gain_re[i] - from_im[i] * gain_im[i]
+        im[i] += from_re[i] * gain_im[i] + from_im[i] * gain_re[i]
+    }
+}
+
+/// Adds to `wave` the window whose spectrum is `re`, `im`, the `j`th since the sound started. Windows lie `hop`
+/// apart, a quarter of their length. Changes `im[0]`.
+fn Sound.lay(mut fft: Fft, re: [f32], mut im: [f32], mut x: [f32], mut wave: [f32], j: u64, hop: u64) needs { Dsp } {
+    let m = fft.m
+    if j >= 3 {
+        fft.overlap(re, mut im, mut wave)
+        return
+    }
+    // Windowed again, the overlapping windows' squares add up to 1.5, but the first `hop` samples have one
+    // window fewer over them: the one that would start before window 0.
+    fft.inverse(re, mut im, mut x)
+    for i in 0..m / 2 { mla(lanes(x, i * 4) * lanes(fft.window, i * 4), all(1.0 / 1.5), lanes(wave, i * 4)).store_slice(mut wave, i * 4) }
+    let first = (2 - j) * hop
+    for i in 0..hop {
+        let missing = fft.window[3 * hop + i]
+        wave[first + i] += x[first + i] * fft.window[first + i] * (1.0 / (1.5 - missing * missing) - 1.0 / 1.5)
+    }
+}

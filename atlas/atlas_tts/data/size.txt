@@ -1,0 +1,7 @@
+c 128
+text 3
+text_ff 256
+steps 4
+ff 384
+kernel 7
+predictor 96

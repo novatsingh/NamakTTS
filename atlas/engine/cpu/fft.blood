@@ -1,0 +1,118 @@
+/// Fourier transforms of real signals, by Apple's vDSP.
+namespace voca
+
+/// What vDSP has worked out beforehand for one length and direction.
+@repr(transparent) @derive(Copy) pub struct Plan { priv raw: u64 }
+
+pub shareable extern service Dsp {
+    /// As `Matrix.narrow`: 0 where the processor has registers of eight 32-bit numbers and no 16-bit arithmetic.
+    fn narrow() -> u64 = "voca_narrow"
+    fn plan(before: Option<Plan>, length: u64, direction: i32) -> Plan = "vDSP_DFT_zrop_CreateSetup"
+    fn run(plan: Plan, @ptr even: [f32], @ptr odd: [f32], @ptr mut re: [f32], @ptr mut im: [f32]) = "vDSP_DFT_Execute"
+}
+
+/// Transforms of `2 * m` real samples, where `m` is a power of two.
+pub struct Fft {
+    m: u64
+    forward: Plan, inverse: Plan
+    /// The samples at even and at odd places, which is how vDSP takes and gives them.
+    even: Vec<f32>, odd: Vec<f32>
+    /// The Hann window of `2 * m` samples.
+    window: Vec<f32>
+    /// The window at even and at odd places, with what each direction scales by folded in: a half going forward,
+    /// and on the way back `1 / (2 m)` and the `1 / 1.5` of windows that overlap four deep.
+    fore_even: Vec<f32>, fore_odd: Vec<f32>, back_even: Vec<f32>, back_odd: Vec<f32>
+}
+
+pub fn Fft.new(m: u64) -> Fft needs { Dsp } {
+    let window = [(0.5 - 0.5 * (std.f64.PI * i.to_f64() / m.to_f64()).cos()).to_f32() for i in 0..2 * m]
+    let back = 0.5 / m.to_f32() / 1.5
+    Fft {
+        m, forward: Dsp.plan(.None, 2 * m, 1), inverse: Dsp.plan(.None, 2 * m, -1), even: zeros(m), odd: zeros(m),
+        fore_even: [0.5 * window[2 * i] for i in 0..m], fore_odd: [0.5 * window[2 * i + 1] for i in 0..m],
+        back_even: [back * window[2 * i] for i in 0..m], back_odd: [back * window[2 * i + 1] for i in 0..m], window,
+    }
+}
+
+/// The spectrum of `x` under the window.
+fn Fft.windowed(mut f: Fft, x: [f32], mut re: [f32], mut im: [f32]) needs { Dsp } {
+    let m = f.m
+    assert re.len() > m && im.len() > m
+    part_by(x, f.fore_even, f.fore_odd, mut f.even, mut f.odd)
+    Dsp.run(f.forward, f.even, f.odd, mut re, mut im)
+    re[m] = im[0]
+    im[0] = 0.0
+    im[m] = 0.0
+}
+
+/// Adds to `wave` the samples whose spectrum is `re` and `im`, under the window and over 1.5. Changes `im[0]`.
+fn Fft.overlap(mut f: Fft, re: [f32], mut im: [f32], mut wave: [f32]) needs { Dsp } {
+    let m = f.m
+    assert re.len() > m && im.len() > m
+    im[0] = re[m]
+    Dsp.run(f.inverse, re, im, mut f.even, mut f.odd)
+    join_by(f.even, f.odd, f.back_even, f.back_odd, mut wave)
+}
+
+/// The spectrum of `2 * m` real samples `x`: `m + 1` complex numbers.
+fn Fft.forward(mut f: Fft, x: [f32], mut re: [f32], mut im: [f32]) needs { Dsp } {
+    let m = f.m
+    assert x.len() == 2 * m && re.len() > m && im.len() > m
+    // Halved, as vDSP gives twice the spectrum.
+    part(x, 0.5, mut f.even, mut f.odd)
+    Dsp.run(f.forward, f.even, f.odd, mut re, mut im)
+    // It puts the last number, which is real, where the first one's zero would be.
+    re[m] = im[0]
+    im[0] = 0.0
+    im[m] = 0.0
+}
+
+/// The `2 * m` real samples whose spectrum is the first `m + 1` of `re` and `im`. Changes `im[0]`.
+fn Fft.inverse(mut f: Fft, re: [f32], mut im: [f32], mut x: [f32]) needs { Dsp } {
+    let m = f.m
+    assert x.len() >= 2 * m && re.len() > m && im.len() > m
+    im[0] = re[m]
+    Dsp.run(f.inverse, re, im, mut f.even, mut f.odd)
+    join(f.even, f.odd, 0.5 / m.to_f32(), mut x)
+}
+
+/// The numbers of `x` at even places and at odd places, times `scale`. Its own function with plain slices, so
+/// that the loop becomes vector instructions.
+fn part(x: [f32], scale: f32, mut even: [f32], mut odd: [f32]) {
+    let m = even.len()
+    assert odd.len() == m && x.len() == 2 * m
+    for i in 0..m {
+        even[i] = x[2 * i] * scale
+        odd[i] = x[2 * i + 1] * scale
+    }
+}
+
+/// The other way round.
+fn join(even: [f32], odd: [f32], scale: f32, mut x: [f32]) {
+    let m = even.len()
+    assert odd.len() == m && x.len() >= 2 * m
+    for i in 0..m {
+        x[2 * i] = even[i] * scale
+        x[2 * i + 1] = odd[i] * scale
+    }
+}
+
+/// `part` with a weight for each number.
+fn part_by(x: [f32], by_even: [f32], by_odd: [f32], mut even: [f32], mut odd: [f32]) {
+    let m = even.len()
+    assert odd.len() == m && x.len() == 2 * m && by_even.len() == m && by_odd.len() == m
+    for i in 0..m {
+        even[i] = x[2 * i] * by_even[i]
+        odd[i] = x[2 * i + 1] * by_odd[i]
+    }
+}
+
+/// `join` with a weight for each number, added to what `x` holds.
+fn join_by(even: [f32], odd: [f32], by_even: [f32], by_odd: [f32], mut x: [f32]) {
+    let m = even.len()
+    assert odd.len() == m && x.len() == 2 * m && by_even.len() == m && by_odd.len() == m
+    for i in 0..m {
+        x[2 * i] += even[i] * by_even[i]
+        x[2 * i + 1] += odd[i] * by_odd[i]
+    }
+}

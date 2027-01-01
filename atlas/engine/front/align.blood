@@ -1,0 +1,71 @@
+/// Which letters spell which phoneme: "thought" TH AO T is th|ough|t. The rules of `convert` need this to tell
+/// a weak vowel written "i" from one written "a". The scores come from CMUdict (`align.json`); the best
+/// split is found as `dizione/align.py` finds it, with the same sums in the same order.
+namespace front
+
+const MAX_RUN: u64 = 4
+
+pub struct Aligner { priv scores: Map<u64, f64> }
+
+/// A phoneme and up to four letters as one number.
+fn run_key(base: u8, letters: [u8]) -> u64 {
+    let key = base.to_u64() << 40 | letters.len() << 32
+    for i in 0..letters.len() { key = key | letters[i].to_u64() << (i * 8) }
+    key
+}
+
+fn Aligner.load(raw: [u8]) -> Aligner {
+    let rows = section(raw, SECTION_ALIGN)
+    let scores: Map<u64, f64> = Map.with_capacity(rows.len() / 16)
+    for i in 0..rows.len() / 16 {
+        let at = i * 16
+        let size = rows[at + 1].to_u64()
+        scores.insert(run_key(rows[at], rows[at + 2..at + 2 + size]), std.f64.from_bits(std.bytes.load_u64_le(rows, at + 8)))
+    }
+    Aligner { scores }
+}
+
+/// How likely `letters` spell phoneme `base`, as a logarithm.
+fn Aligner.score(a: Aligner, base: u8, letters: [u8]) -> f64 {
+    if a.scores.get_view(run_key(base, letters)) is .Some(v) { return v }
+    let off = if letters.len() == 0 { 1.0 } else { (letters.len() - 1).to_f64() }
+    -14.0 - 2.0 * off
+}
+
+/// For each phoneme of `symbols`, how many letters of `word` spell it; `.None` when the word is too long for
+/// the pronunciation (an abbreviation such as "dept").
+fn Aligner.align(a: Aligner, word: [u8], symbols: [u8]) -> Option<Vec<u8>> {
+    let letters = word.len()
+    let count = symbols.len()
+    if count == 0 || letters > MAX_RUN * count { return .None }
+    let low = -1e18
+    let wide = letters + 1
+    let best = Vec.filled<f64>((count + 1) * wide, low)
+    let step = Vec.filled<u8>((count + 1) * wide, 0)
+    best[0] = 0.0
+    for j in 1..=count {
+        let base = symbols[j - 1] & 63
+        for i in 0..=letters {
+            for k in 0..=std.num.min(MAX_RUN, i) {
+                let before = best[(j - 1) * wide + i - k]
+                if before > low {
+                    let value = before + a.score(base, word[i - k..i])
+                    if value > best[j * wide + i] {
+                        best[j * wide + i] = value
+                        step[j * wide + i] = k.to_u8()
+                    }
+                }
+            }
+        }
+    }
+    if best[count * wide + letters] <= low { return .None }
+    let runs = Vec.filled<u8>(count, 0)
+    let i = letters
+    for back in 0..count {
+        let j = count - back
+        let k = step[j * wide + i]
+        runs[j - 1] = k
+        i -= k.to_u64()
+    }
+    .Some(runs)
+}

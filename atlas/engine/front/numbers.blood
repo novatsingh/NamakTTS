@@ -1,0 +1,346 @@
+/// Numbers as words. A number comes as the digits written in the text, never as a machine number, so one
+/// of any length is read the way the reference reads it. The words go on the end of `out`.
+namespace front
+
+const SCALES: u64 = 6
+
+const ONES_NAMES: [str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+                            "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+fn ones(n: u64) -> str { ONES_NAMES[n] }
+
+const TENS_NAMES: [str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+fn tens(n: u64) -> str { TENS_NAMES[n - 2] }
+
+const SCALE_NAMES: [str; 6] = ["thousand", "million", "billion", "trillion", "quadrillion", "quintillion"]
+fn scale(power: u64) -> str { SCALE_NAMES[power - 1] }
+
+const MONTH_NAMES: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+                            "December"]
+fn month(number: u64) -> str { MONTH_NAMES[number - 1] }
+
+/// Adds words written in ASCII.
+@inline
+fn say(mut out: Vec<u32>, words: str) {
+    for b in std.bytes.of_str(words) { out.push(b.to_u32()) }
+}
+
+fn say_bytes(mut out: Vec<u32>, words: [u8]) {
+    for b in words { out.push(b.to_u32()) }
+}
+
+fn copy(mut out: Vec<u32>, text: [u32]) {
+    for c in text { out.push(c) }
+}
+
+/// What the digits in `text` count; other characters are passed over. For numbers known to be short.
+fn value(k: Chars, text: [u32]) -> u64 {
+    let n: u64 = 0
+    for c in text { if k.is_decimal(c) { n = n * 10 + k.digit_value(c) } }
+    n
+}
+
+/// 1234 -> "one thousand two hundred thirty four".
+fn cardinal(n: u64, mut out: Vec<u32>) {
+    if n < 20 {
+        say(mut out, ones(n))
+    } else if n < 100 {
+        say(mut out, tens(n / 10))
+        if n % 10 != 0 {
+            out.push(' ')
+            say(mut out, ones(n % 10))
+        }
+    } else if n < 1000 {
+        say(mut out, ones(n / 100))
+        say(mut out, " hundred")
+        if n % 100 != 0 {
+            out.push(' ')
+            cardinal(n % 100, mut out)
+        }
+    } else {
+        let rest = n
+        let any = false
+        let unit: u64 = 1000000000000000000
+        let power = SCALES
+        while power > 0 {
+            let count = rest / unit
+            rest = rest % unit
+            if count != 0 {
+                if any { out.push(' ') }
+                cardinal(count, mut out)
+                out.push(' ')
+                say(mut out, scale(power))
+                any = true
+            }
+            unit /= 1000
+            power -= 1
+        }
+        if rest != 0 {
+            if any { out.push(' ') }
+            cardinal(rest, mut out)
+        }
+    }
+}
+
+/// The digits of `text` as numbers 0 to 9, without the zeros in front.
+fn counted_digits(k: Chars, text: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in text {
+        if !k.is_decimal(c) { continue }
+        let d = k.digit_value(c).to_u8()
+        if d != 0 || out.len() > 0 { out.push(d) }
+    }
+    move out
+}
+
+fn small(digits: [u8]) -> u64 {
+    let n: u64 = 0
+    for d in digits { n = n * 10 + d.to_u64() }
+    n
+}
+
+/// `cardinal` for a whole number of any length, written in digits. From a thousand quintillion on, the
+/// digits are read one by one.
+fn cardinal_text(k: Chars, text: [u32], mut out: Vec<u32>) {
+    let d = counted_digits(k, text)
+    if d.len() <= 19 {
+        cardinal(small(d), mut out)
+    } else if d.len() <= 21 {
+        let head = d.len() - 18
+        cardinal(small(d[..head]), mut out)
+        say(mut out, " quintillion")
+        let rest = small(d[head..])
+        if rest != 0 {
+            out.push(' ')
+            cardinal(rest, mut out)
+        }
+    } else {
+        for i in 0..d.len() {
+            if i > 0 { out.push(' ') }
+            say(mut out, ones(d[i].to_u64()))
+        }
+    }
+}
+
+/// Whether two whole numbers written in digits are the same number.
+fn same_number(k: Chars, a: [u32], b: [u32]) -> bool {
+    let x = counted_digits(k, a)
+    let y = counted_digits(k, b)
+    std.bytes.eq(x, y)
+}
+
+/// `n` if the digits count less than a million million, else that.
+fn bounded(k: Chars, text: [u32]) -> u64 {
+    let d = counted_digits(k, text)
+    if d.len() > 12 { 1000000000000 } else { small(d) }
+}
+
+/// Makes the last word written since `from` an ordinal: "twenty one" -> "twenty first".
+fn make_ordinal(mut out: Vec<u32>, from: u64) {
+    let start = out.len()
+    while start > from && out[start - 1] != ' ' { start -= 1 }
+    let last: Vec<u8> = [c.to_u8() for c in out[start..]]
+    let other = if is(last, "one") { "first" } else if is(last, "two") { "second" } else if is(last, "three") { "third" } else if is(last, "five") {
+        "fifth"
+    } else if is(last, "eight") { "eighth" } else if is(last, "nine") { "ninth" } else if is(last, "twelve") { "twelfth" } else { "" }
+    if other.len() > 0 {
+        out.truncate(start)
+        say(mut out, other)
+    } else if last.len() > 0 && last[last.len() - 1] == 'y' {
+        out.truncate(out.len() - 1)
+        say(mut out, "ieth")
+    } else {
+        say(mut out, "th")
+    }
+}
+
+fn ordinal(n: u64, mut out: Vec<u32>) {
+    let from = out.len()
+    cardinal(n, mut out)
+    make_ordinal(mut out, from)
+}
+
+fn ordinal_text(k: Chars, text: [u32], mut out: Vec<u32>) {
+    let from = out.len()
+    cardinal_text(k, text, mut out)
+    make_ordinal(mut out, from)
+}
+
+/// Makes the last word written a plural, for decades: "nineteen ninety" -> "nineteen nineties".
+fn make_plural(mut out: Vec<u32>) {
+    if out[out.len() - 1] == 'y' {
+        out.truncate(out.len() - 1)
+        say(mut out, "ies")
+    } else {
+        out.push('s')
+    }
+}
+
+/// The digits of `text` one by one; `zero` is the word for 0 ("zero" or "oh"). Other characters are passed over.
+fn digits(k: Chars, text: [u32], zero: str, mut out: Vec<u32>) {
+    let any = false
+    for c in text {
+        if !k.is_decimal(c) { continue }
+        if any { out.push(' ') }
+        say(mut out, if c == '0' { zero } else { ones(k.digit_value(c)) })
+        any = true
+    }
+}
+
+/// The way a year is said: 1984, 1905, 1900, 2005, 2026.
+fn year(n: u64, mut out: Vec<u32>) {
+    if n < 1000 || n > 2999 {
+        cardinal(n, mut out)
+        return
+    }
+    let high = n / 100
+    let low = n % 100
+    if low == 0 {
+        if high % 10 == 0 {
+            cardinal(n, mut out)
+        } else {
+            cardinal(high, mut out)
+            say(mut out, " hundred")
+        }
+    } else if high == 20 && low < 10 {
+        say(mut out, "two thousand ")
+        say(mut out, ones(low))
+    } else {
+        cardinal(high, mut out)
+        if low < 10 {
+            say(mut out, " oh ")
+            say(mut out, ones(low))
+        } else {
+            out.push(' ')
+            cardinal(low, mut out)
+        }
+    }
+}
+
+/// A number read two digits at a time, the way model numbers are: 4070 "forty seventy", 9001 "ninety oh
+/// one", 720 "seven twenty".
+fn pairs(n: u64, mut out: Vec<u32>) {
+    let high = n / 100
+    let low = n % 100
+    if n < 100 || n > 9999 || (low == 0 && (high < 10 || high % 10 == 0)) {
+        cardinal(n, mut out)
+    } else if low == 0 {
+        cardinal(high, mut out)
+        say(mut out, " hundred")
+    } else {
+        cardinal(high, mut out)
+        if low < 10 {
+            say(mut out, " oh ")
+            say(mut out, ones(low))
+        } else {
+            out.push(' ')
+            cardinal(low, mut out)
+        }
+    }
+}
+
+/// An unsigned number as written: "1,234", "3.14", "007". The whole part is `whole` without its commas,
+/// the part after the point `fraction`.
+fn number_parts(k: Chars, whole: [u32], fraction: [u32], mut out: Vec<u32>) {
+    if fraction.len() > 0 {
+        if whole.len() > 0 { cardinal_text(k, whole, mut out) }
+        say(mut out, " point ")
+        digits(k, fraction, "zero", mut out)
+    } else if (whole.len() > 1 && whole[0] == '0') || whole.len() > 18 {
+        digits(k, whole, "zero", mut out)
+    } else {
+        cardinal_text(k, whole, mut out)
+    }
+}
+
+/// `number_parts` for a number in one piece, commas and point included.
+fn number_words(k: Chars, text: [u32], mut out: Vec<u32>) {
+    let whole: Vec<u32> = []
+    let at: u64 = 0
+    while at < text.len() && text[at] != '.' {
+        if text[at] != ',' { whole.push(text[at]) }
+        at += 1
+    }
+    let fraction: Vec<u32> = []
+    for i in at + 1..text.len() { if text[i] != ',' { fraction.push(text[i]) } }
+    number_parts(k, whole, fraction, mut out)
+}
+
+fn count_of(n: u64, name: str, mut out: Vec<u32>) {
+    cardinal(n, mut out)
+    out.push(' ')
+    say(mut out, name)
+    if n != 1 { out.push('s') }
+}
+
+/// 2:03:45 as a length of time: "two hours, three minutes and forty five seconds".
+fn duration(hours: u64, minutes: u64, seconds: u64, mut out: Vec<u32>) {
+    let parts = (if hours != 0 { 1u64 } else { 0u64 }) + (if minutes != 0 { 1u64 } else { 0u64 }) + (if seconds != 0 { 1u64 } else { 0u64 })
+    if parts == 0 {
+        say(mut out, "zero seconds")
+        return
+    }
+    let done: u64 = 0
+    let counts: [u64; 3] = [hours, minutes, seconds]
+    let names: [str; 3] = ["hour", "minute", "second"]
+    for i in 0..3u64 {
+        if counts[i] == 0 { continue }
+        if done > 0 { say(mut out, if done + 1 == parts { " and " } else { ", " }) }
+        count_of(counts[i], names[i], mut out)
+        done += 1
+    }
+}
+
+/// "three quarters", "one half"; after a whole number, with `article`, "a half", "an eighth".
+fn fraction_words(top: u64, bottom: u64, article: bool, mut out: Vec<u32>) {
+    let one: Vec<u32> = []
+    if bottom == 2 {
+        say(mut one, "half")
+    } else if bottom == 4 {
+        say(mut one, "quarter")
+    } else {
+        ordinal(bottom, mut one)
+    }
+    if top != 1 {
+        cardinal(top, mut out)
+        out.push(' ')
+        if bottom == 2 {
+            say(mut out, "halves")
+        } else {
+            copy(mut out, one)
+            out.push('s')
+        }
+        return
+    }
+    let first = one[0]
+    say(mut out, if !article { "one " } else if first == 'a' || first == 'e' || first == 'i' || first == 'o' || first == 'u' { "an " } else { "a " })
+    copy(mut out, one)
+}
+
+/// One part of a version number: "4" four, "12" twelve, "03" zero three, "129" one two nine.
+fn version_part(k: Chars, part: [u32], mut out: Vec<u32>) {
+    if part.len() > 2 { digits(k, part, "zero", mut out) } else { number_words(k, part, mut out) }
+}
+
+/// The part after the point of a version: "12" twelve, "04" oh four.
+fn minor(k: Chars, part: [u32], mut out: Vec<u32>) {
+    if part[0] == '0' { digits(k, part, "oh", mut out) } else { cardinal_text(k, part, mut out) }
+}
+
+/// A number in a code that is said as a number: one or two digits, or a round one (B-12, KX-300).
+fn short_number(text: [u32]) -> bool {
+    if text.len() > 0 && text[0] == '0' { return false }
+    if text.len() <= 2 { return true }
+    for i in 1..text.len() { if text[i] != '0' { return false } }
+    true
+}
+
+/// Digits inside a file name or an address: 3, 2026, 0412.
+fn address_digits(k: Chars, text: [u32], mut out: Vec<u32>) {
+    if text.len() <= 2 && !(text.len() == 2 && text[0] == '0') {
+        cardinal(value(k, text), mut out)
+    } else if text.len() == 4 && value(k, text) >= 1900 && value(k, text) <= 2099 {
+        year(value(k, text), mut out)
+    } else {
+        digits(k, text, "zero", mut out)
+    }
+}

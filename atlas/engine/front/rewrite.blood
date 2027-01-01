@@ -1,0 +1,516 @@
+/// Text -> the same text with everything that is not a plain word written out: numbers, money, dates,
+/// times, units, abbreviations, signs, web addresses and file names. The rules run in a fixed order, each
+/// over the whole text; the ones that need a digit are in `figures.blood`.
+namespace front
+
+/// The text in `w.text` with every non-word written out, markers included.
+fn rewrite(d: Data, mut w: Work) {
+    let k = d.chars
+    let p = d.rules.p
+    w.seen = false
+    let ascii = true
+    for c in w.text { if c >= 128 { ascii = false } }
+    if !ascii {
+        // Most text that is not ASCII has only curly quotation marks, dashes and letters with accents,
+        // which the first rules pass over.
+        let fraction = false
+        let power = false
+        let plain = true
+        for c in w.text {
+            if (c >= 0xBC && c <= 0xBE) || (c >= 0x2150 && c <= 0x215E) { fraction = true }
+            if c == 0xB2 || c == 0xB3 { power = true }
+            if !settled(c) { plain = false }
+        }
+        if fraction { sub(d, p.vulgar, mut w, vulgar) }      // before "1½" becomes "11/2" and "m²" becomes "m2"
+        if power {
+            sub(d, p.area, mut w, square)
+            replace_char(mut w, 0xB2, " squared ")
+            replace_char(mut w, 0xB3, " cubed ")
+        }
+        if !plain {
+            w.out.clear()
+            k.nfkc(w.text, mut w.out)
+            w.written()
+        }
+        replace_char(mut w, 0x2044, "/")
+        replace_char(mut w, 0x2212, " minus ")
+        ascii = true
+        for c in w.text { if c >= 128 { ascii = false } }
+    }
+    if !ascii {
+        if has_char(w.text, 0xE9) || has_char(w.text, 0xC9) { sub(d, p.accented, mut w, accented) }   // each has an é
+        plain_letters(k, mut w)
+        put(d, p.dash_between_digits, mut w, "-")            // 10–15 is a range, not a pause
+    }
+    if w.has('-') || has_char(w.text, 0x2013) { sub(d, p.day_range, mut w, day_range) }   // a hyphen or a dash between
+    for i in 0..w.text.len() { w.text[i] = plain_mark(w.text[i]) }
+    w.seen = false
+    w.inline.clear()
+    if has_char(w.text, '{') { sub(d, p.inline, mut w, inline) }
+    for i in 0..w.text.len() {
+        if w.text[i] == '{' { w.text[i] = '(' } else if w.text[i] == '}' { w.text[i] = ')' }
+    }
+    w.seen = false
+    if may_hold_address(mut w) { sub(d, p.address, mut w, address) }
+    replace_char(mut w, 0x2192, " to ")
+    put(d, p.emoji, mut w, " ")
+    if w.has(':') || w.has(';') || w.has('=') || w.has('<') || w.has('^') || w.has('_') || w.has('\\') { put(d, p.emoticon, mut w, " ") }
+    put(d, p.dots, mut w, "…")
+    if w.has('-') {
+        put(d, p.spaced_minus, mut w, " minus ")
+        put(d, p.joined_minus, mut w, "\\1 minus ")          // 10-3=7, not the date 2024-11-15=
+        put(d, p.dashes, mut w, "—")
+    }
+    if w.has('/') {
+        put(d, p.without, mut w, " without ")
+        put(d, p.with_slash, mut w, " with ")
+        put(d, p.not_applicable, mut w, " not applicable ")
+    }
+    and_between(mut w)
+    if compares(w.text) { mark_comparisons(d, mut w) }
+    if has_digit(k, w.text) { figures(d, mut w) }            // most text has no digit and skips these rules
+    signs(d, mut w)
+}
+
+/// Whether the text could have a web address, a mail address or a file name: an "@", "://", "www." or a
+/// full stop with a letter straight after it. Most sentences have none of these, and the pattern for
+/// addresses is by far the slowest to say so, since any word could be the start of a file name.
+fn may_hold_address(mut w: Work) -> bool {
+    if w.has('@') || (w.has(':') && w.has('/')) { return true }
+    if !w.has('.') { return false }
+    // A file name has a letter after its last full stop; "www." has a "w" before its own.
+    let n = w.text.len()
+    for i in 0..n {
+        if w.text[i] != '.' { continue }
+        if (i + 1 < n && ascii_letter(w.text[i + 1])) || (i > 0 && w.text[i - 1] == 'w') { return true }
+    }
+    false
+}
+
+/// Curly quotation marks, dashes and square brackets as the plain ones.
+fn plain_mark(c: u32) -> u32 {
+    if c == '[' { return '(' }
+    if c == ']' { return ')' }
+    if c == '`' { return '\'' }
+    if c < 128 { return c }
+    if c == 0x2018 || c == 0x2019 || c == 0x201A || c == 0x201B || c == 0xB4 { return '\'' }
+    if c == 0x201C || c == 0x201D || c == 0x201E || c == 0x201F || c == 0xAB || c == 0xBB { return '"' }
+    if c == 0x2013 || c == 0x2015 { return LONG_DASH }
+    c
+}
+
+/// "rock 'n' roll".
+fn and_between(mut w: Work) {
+    let n = w.text.len()
+    let any = false
+    for i in 0..n { if w.text[i] == 'n' && i > 0 && i + 1 < n && w.text[i - 1] == '\'' && w.text[i + 1] == '\'' { any = true } }
+    if !any { return }
+    w.out.clear()
+    let i: u64 = 0
+    while i < n {
+        if i + 2 < n && w.text[i] == '\'' && w.text[i + 1] == 'n' && w.text[i + 2] == '\'' {
+            say(mut w.out, " 'n ")
+            i += 3
+        } else {
+            w.out.push(w.text[i])
+            i += 1
+        }
+    }
+    w.written()
+}
+
+fn compares(text: [u32]) -> bool {
+    for i in 0..text.len() {
+        let c = text[i]
+        if c == '<' || c == '>' || c == 0x2265 || c == 0x2264 || c == 0x2260 { return true }
+        if c == '!' && i + 1 < text.len() && text[i + 1] == '=' { return true }
+    }
+    false
+}
+
+fn say_number(mut out: Vec<u32>, n: u64) {
+    if n >= 10 { say_number(mut out, n / 10) }
+    out.push((48 + n % 10).to_u32())
+}
+
+/// "½" and "1½". Runs before the text is normalised, which would turn "1½" into "11/2".
+fn vulgar(d: Data, mut w: Work) {
+    let k = d.chars
+    let parts: Vec<u32> = []
+    k.nfkc(w.group(2), mut parts)
+    let bar: u64 = 0
+    while parts[bar] != 0x2044 { bar += 1 }
+    let top = value(k, parts[..bar])
+    let bottom = value(k, parts[bar + 1..])
+    w.out.push(' ')
+    if w.m.has(1) {
+        cardinal_text(k, w.text[w.m.start(1)..w.m.end(1)], mut w.out)
+        w.say(" and ")
+        fraction_words(top, bottom, true, mut w.out)
+    } else {
+        say_number(mut w.out, top)
+        w.out.push('/')
+        say_number(mut w.out, bottom)
+    }
+    w.out.push(' ')
+}
+
+/// The row of a unit as written, or `NONE`.
+fn unit_row(d: Data, unit: [u32]) -> u32 {
+    let row = d.rules.exact_units.find_chars(d.chars, unit, false)
+    if row != NONE { row } else { d.rules.units.find_chars(d.chars, unit, true) }
+}
+
+/// A number before a unit, and the unit in the singular for "1" and "1.0".
+fn measured(d: Data, number: [u32], kind: str, one: [u32], many: [u32], mut out: Vec<u32>) {
+    let amount: Vec<u32> = []
+    decimal_comma(d.chars, number, mut amount)
+    let single = (amount.len() == 1 && amount[0] == '1') || (amount.len() == 3 && amount[0] == '1' && amount[1] == '.' && amount[2] == '0')
+    out.push(' ')
+    number_words(d.chars, amount, mut out)
+    out.push(' ')
+    say(mut out, kind)
+    copy(mut out, if single { one } else { many })
+    out.push(' ')
+}
+
+/// "120 m²", "3 m3": square and cubic measures.
+fn square(d: Data, mut w: Work) {
+    let unit = w.group(2)
+    let power = w.text[w.m.start(3)]
+    let kind = if power == 0xB2 || power == '2' { "square " } else { "cubic " }
+    if unit.len() == 2 && unit[0] == 'i' && unit[1] == 'n' {
+        let one: Vec<u32> = []
+        say(mut one, "inch")
+        let many: Vec<u32> = []
+        say(mut many, "inches")
+        measured(d, w.text[w.m.start(1)..w.m.end(1)], kind, one, many, mut w.out)
+        return
+    }
+    let row = unit_row(d, unit)
+    assert row != NONE
+    let names = d.rules.unit_rows[row.to_u64()]
+    measured(d, w.text[w.m.start(1)..w.m.end(1)], kind, names.one, names.many, mut w.out)
+}
+
+/// "résumé" with its accents is not "resume": its pronunciation is put in its place.
+fn accented(d: Data, mut w: Work) {
+    let row = d.rules.accented.find_chars(d.chars, w.group(1), true)
+    w.out.push('{')
+    w.say(accented_phones(row))
+    if w.m.len(2) > 0 { w.say(" Z") }
+    w.out.push('}')
+}
+
+/// Accented Latin letters without their accents ("café" is in the dictionary as "cafe"). Other characters
+/// are left alone.
+fn plain_letters(k: Chars, mut w: Work) {
+    w.out.clear()
+    let apart: Vec<u32> = []
+    for i in 0..w.text.len() {
+        let c = w.text[i]
+        if c < 128 || !k.is_alpha(c) { w.out.push(c) } else { plain_letter(k, c, mut w.out, mut apart) }
+    }
+    w.written()
+}
+
+/// Adds the letter `c`, which is not ASCII, as the ASCII letters it is made of, or as it is if it has none.
+fn plain_letter(k: Chars, c: u32, mut out: Vec<u32>, mut apart: Vec<u32>) {
+    let form = if c == 0xDF { "ss" } else if c == 0xE6 { "ae" } else if c == 0xC6 { "Ae" } else if c == 0x153 { "oe" } else if c == 0x152 { "Oe" } else if c == 0xF8 { "o" } else if c == 0xD8 { "O" } else if c == 0x111 { "d" } else if c == 0x142 { "l" } else if c == 0x141 { "L" } else { "" }
+    if form.len() > 0 {
+        say(mut out, form)
+        return
+    }
+    apart.clear()
+    k.take_apart(c, mut apart)
+    let from = out.len()
+    let plain = true
+    for part in apart {
+        if k.mark_class(part) != 0 { continue }
+        if !ascii_letter(part) { plain = false }
+        out.push(part)
+    }
+    if !plain || out.len() == from {
+        out.truncate(from)
+        out.push(c)
+    }
+}
+
+/// "Mon.-Fri.", "Jan-Mar": from one day or month to another.
+fn day_range(d: Data, mut w: Work) {
+    for g in [1u64, 3u64] {
+        let name = w.text[w.m.start(g)..w.m.end(g)]
+        let row = d.rules.abbreviations.find_chars(d.chars, name, true)
+        let day = d.rules.days.find_chars(d.chars, name, true)
+        if row != NONE {
+            copy(mut w.out, d.rules.abbreviation_rows[row.to_u64()].words)
+        } else if day != NONE {
+            say(mut w.out, day_name(day))
+        } else {
+            copy(mut w.out, name)
+        }
+        if g == 1 { say(mut w.out, " to ") }
+    }
+    if w.m.len(4) > 0 && opens_sentence(d, w.text, w.m.end(0)) { w.say(" .") }
+}
+
+/// "{...}": a pronunciation written by the user. Braces that hold anything else are no error: they stay and
+/// are read like brackets ("{name}", "{1, 2, 3}"). So are single letters, which are phones only by chance
+/// ("x_{i}", "{n}").
+fn inline(d: Data, mut w: Work) {
+    let k = d.chars
+    let inside = w.group(2)
+    let joined: Vec<u8> = []
+    let single = true
+    let i: u64 = 0
+    while i < inside.len() {
+        if k.is_space(inside[i]) {
+            i += 1
+            continue
+        }
+        let to = i
+        while to < inside.len() && !k.is_space(inside[to]) { to += 1 }
+        if to - i != 1 || inside[i] >= 128 { single = false }
+        if joined.len() > 0 { joined.push(' ') }
+        for j in i..to { push_utf8(mut joined, inside[j]) }
+        i = to
+    }
+    if joined.len() == 0 || single {
+        w.same()
+        return
+    }
+    let phones: Vec<u8> = []
+    if cmu_symbols(d.bases, joined) is .Some(symbols) {
+        phones = convert("", symbols, .None)
+    } else if from_text(d.phone_names, joined) is .Some(given) {
+        phones = move given
+    } else {
+        w.same()
+        return
+    }
+    let written: Vec<u8> = if w.m.has(1) { [c.to_u8() for c in w.group(1)] } else { [] }
+    w.out.push(' ')
+    w.out.push(INLINE)
+    w.out.push(INLINE_BASE + w.inline.len().to_u32())
+    w.out.push(INLINE)
+    w.out.push(' ')
+    w.inline.push(Inline { written, phones })
+}
+
+// ---- web addresses and file names ----
+
+/// What is said for a sign inside an address.
+fn separator(c: u32) -> str {
+    if c == '.' { "dot" } else if c == '/' { "slash" } else if c == '@' { "at" } else if c == '-' { "dash" } else if c == '_' { "underscore" } else if c == ':' { "colon" } else if c == '=' { "equals" } else if c == '&' { "and" } else if c == '+' { "plus" } else { "" }
+}
+
+/// The parts of a run of letters as their capitals part them: "iPhone" is "i", "Phone"; "HTMLParser" is
+/// "HTML", "Parser". With `apostrophes`, an apostrophe counts as a small letter.
+fn letter_parts(text: [u32], apostrophes: bool) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let c = text[i]
+        if ascii_upper(c) && i + 1 < n && (ascii_lower(text[i + 1]) || (apostrophes && text[i + 1] == '\'')) {
+            let to = i + 1
+            while to < n && (ascii_lower(text[to]) || (apostrophes && text[to] == '\'')) { to += 1 }
+            out.push(Run { from: i, to })
+            i = to
+        } else if ascii_upper(c) {
+            let to = i
+            while to < n && ascii_upper(text[to]) { to += 1 }
+            // The last capital opens the next part when a small letter follows it.
+            if to < n && ascii_lower(text[to]) { to -= 1 }
+            out.push(Run { from: i, to })
+            i = to
+        } else if ascii_lower(c) || (apostrophes && c == '\'') {
+            let to = i
+            while to < n && (ascii_lower(text[to]) || (apostrophes && text[to] == '\'')) { to += 1 }
+            out.push(Run { from: i, to })
+            i = to
+        } else {
+            i += 1
+        }
+    }
+    move out
+}
+
+/// Whether one run of letters inside an address is named letter by letter; else it is a word.
+fn address_letters(d: Data, part: [u32]) -> bool {
+    let known = part.len() > 1 && d.is_word_text(part, true, "") && (part.len() > 2 || d.rules.short_words.has_chars(d.chars, part, true))
+    !known && part.len() <= 3
+}
+
+fn spoken_address(d: Data, core: [u32], mut out: Vec<u32>) {
+    let k = d.chars
+    let mail = has_char(core, '@')
+    let host = false
+    let any = false
+    let n = core.len()
+    let i: u64 = 0
+    while i < n {
+        let c = core[i]
+        let to = i + 1
+        if ascii_letter(c) {
+            to = past_letters(core, i)
+        } else if k.is_decimal(c) {
+            while to < n && k.is_decimal(core[to]) { to += 1 }
+        }
+        let piece = core[i..to]
+        let from = out.len()
+        if any { out.push(' ') }
+        if c == '@' { host = true }
+        if k.is_decimal(c) {
+            address_digits(k, piece, mut out)
+        } else if !k.is_alpha(c) {
+            say(mut out, separator(c))
+        } else if i > 0 && core[i - 1] == '.' && (host || !mail) && (to == n || core[to] == '/' || core[to] == ':' || core[to] == '?' || core[to] == '#'
+                || (piece.len() <= 3 && (d.rules.endings.has_chars(k, piece, true) || !d.is_word_text(piece, true, "")))) {
+            // The ending of a file name or an address: a word if the table says so, otherwise letters.
+            if d.rules.endings.find_chars(k, piece, true) == 1 {
+                for x in piece { out.push(k.lower(x)) }
+            } else {
+                out.push(SPELL)
+                copy(mut out, piece)
+                out.push(END)
+            }
+        } else {
+            let letters: Vec<u32> = []
+            let first = true
+            for part in letter_parts(piece, false) {
+                let text = piece[part.from..part.to]
+                if address_letters(d, text) {
+                    copy(mut letters, text)
+                    continue
+                }
+                if !first { out.push(' ') }
+                first = false
+                if letters.len() > 0 {
+                    out.push(SPELL)
+                    copy(mut out, letters)
+                    out.push(END)
+                    out.push(' ')
+                    letters.clear()
+                }
+                copy(mut out, text)
+            }
+            if letters.len() > 0 {
+                if !first { out.push(' ') }
+                out.push(SPELL)
+                copy(mut out, letters)
+                out.push(END)
+            }
+        }
+        // A piece that says nothing leaves no gap.
+        if out.len() == from + (if any { 1u64 } else { 0u64 }) { out.truncate(from) } else { any = true }
+        i = to
+    }
+}
+
+/// Web and mail addresses, file names and paths: the dots, slashes, underscores and @ are spoken. The ending
+/// is a word when `endings.txt` says so ("dot com") and letters otherwise ("dot P D F").
+fn address(d: Data, mut w: Work) {
+    let k = d.chars
+    let from = w.m.start(0)
+    let end = w.m.end(0)
+    // Punctuation of the sentence, not of the address.
+    let stop = end
+    while stop > from && has_byte(".,;:!?)", (if w.text[stop - 1] < 128 { w.text[stop - 1] } else { 0 }).to_u8()) { stop -= 1 }
+    if w.m.has(3) {
+        let ending = w.group(6)
+        let known = d.rules.endings.has_chars(k, ending, true)
+        let marked = w.m.has(4) || w.m.has(7) || has_char(w.group(5), '_')
+        let small = true
+        let capital = true
+        for c in ending {
+            if ascii_upper(c) { small = false }
+            if ascii_lower(c) { capital = false }
+        }
+        if !(known || (marked && ending.len() <= 5 && (small || capital) && !d.is_word_text(ending, true, ""))) {
+            w.same()                                           // "the end.Then": a missing space, not a file
+            return
+        }
+    }
+    let at = from
+    if starts_with(w.text[at..stop], "https://") { at += 8 } else if starts_with(w.text[at..stop], "http://") { at += 7 }
+    if starts_with(w.text[at..stop], "www.") { at += 4 }
+    let last = stop
+    while last > at && w.text[last - 1] == '/' { last -= 1 }
+    w.out.push(' ')
+    spoken_address(d, w.text[at..last], mut w.out)
+    w.out.push(' ')
+    for i in stop..end { w.out.push(w.text[i]) }
+}
+
+fn starts_with(text: [u32], word: str) -> bool {
+    let b: [u8] = word
+    if text.len() < b.len() { return false }
+    for i in 0..b.len() { if text[i] != b[i].to_u32() { return false } }
+    true
+}
+
+// ---- comparisons and letters that stand for something ----
+
+/// `w.plain`: the text with the angle brackets that enclose something replaced by a mark, one for one, the
+/// inner ones first. "<b>", "</p>", "<your name>", "Vec<u64>": the "<" and ">" that are left may compare
+/// two things.
+fn without_angles(d: Data, mut w: Work) {
+    w.plain.clear()
+    copy(mut w.plain, w.text)
+    let found: Vec<Run> = []
+    while has_char(w.plain, '<') && has_char(w.plain, '>') {
+        found.clear()
+        let walk = Walk.new()
+        while d.rules.p.angles.next(d.chars, w.plain, mut walk, mut w.inner) { found.push(Run { from: w.inner.start(0), to: w.inner.end(0) }) }
+        if found.len() == 0 { break }
+        for run in found {
+            w.plain[run.from] = ANGLE_MARK
+            w.plain[run.to - 1] = ANGLE_MARK
+        }
+    }
+}
+
+/// Puts the mark for "is" after the first value of each comparison between two values: "67 > 66", "b>a",
+/// "f(x) >= 0". Not where a word that opens no clause stands before that value: "for n > 4", "any q > 0".
+fn mark_comparisons(d: Data, mut w: Work) {
+    without_angles(d, mut w)
+    sub(d, d.rules.p.compared, mut w, mark_comparison)
+}
+
+fn mark_comparison(d: Data, mut w: Work) {
+    let k = d.chars
+    let p = d.rules.p
+    let from = w.m.start(0)
+    if w.plain[w.m.start(2)] != w.text[w.m.start(2)] || !p.value_before.search(k, w.plain[..from], mut w.inner) {
+        w.same()
+        return
+    }
+    let start = w.inner.start(0).to_i64()
+    let bracket = w.plain[w.inner.start(0)] == ')' || w.plain[w.inner.start(0)] == ']'
+    if !p.value_after.matches(k, w.plain[w.m.end(0)..], mut w.inner) {
+        w.same()
+        return
+    }
+    if bracket {                                             // "f(x) > 0", "a[i] < b": the whole of it is the value
+        let depth: i64 = 0
+        while start >= 0 {
+            let c = w.plain[start.to_u64()]
+            if c == ')' || c == ']' { depth += 1 } else if c == '(' || c == '[' { depth -= 1 }
+            if depth == 0 { break }
+            start -= 1
+        }
+        while start > 0 && (k.is_alnum(w.plain[start.to_u64() - 1]) || w.plain[start.to_u64() - 1] == '_' || w.plain[start.to_u64() - 1] == '.') { start -= 1 }
+    }
+    // The word before the value.
+    let to: u64 = if start > 0 { start.to_u64() } else { 0 }
+    while to > 0 && k.is_space(w.plain[to - 1]) { to -= 1 }
+    let at = to
+    while at > 0 && (ascii_letter(w.plain[at - 1]) || w.plain[at - 1] == '\'') { at -= 1 }
+    if at < to && !d.rules.clause_openers.has_chars(k, w.plain[at..to], true) {
+        w.same()
+        return
+    }
+    w.out.push(IS)
+    w.same()
+}

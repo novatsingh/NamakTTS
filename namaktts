@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -eu
+base=$(cd "$(dirname "$0")" && pwd)
+if [[ $# == 0 ]]; then set -- --help; fi
+exec python3 "$base/namaktts.py" "$@"

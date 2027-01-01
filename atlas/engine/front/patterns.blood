@@ -1,0 +1,271 @@
+/// The patterns of the reference's `normalize.py`, each under a name that says what it finds. Written by
+/// `tools/patterns.py`, which takes the text of each from the Python source, so none is retyped. `<UNITS>`
+/// stands for the units of `units.txt`, longest first.
+namespace front
+
+pub struct Patterns {
+    compared: Regex
+    value_before: Regex
+    value_after: Regex
+    angles: Regex
+    joined_comparison: Regex
+    figure_before: Regex
+    figure_after: Regex
+    letter_before: Regex
+    letter_after: Regex
+    emoji: Regex
+    emoticon: Regex
+    money: Regex
+    money_after: Regex
+    range_before_sign: Regex
+    continental: Regex
+    comma_after_sign: Regex
+    comma_before_sign: Regex
+    formula_end: Regex
+    vulgar: Regex
+    address: Regex
+    day_range: Regex
+    ratio: Regex
+    code: Regex
+    slashed: Regex
+    grouped: Regex
+    glued: Regex
+    accented: Regex
+    clause_break: Regex
+    decimal_comma: Regex
+    unit: Regex
+    area: Regex
+    area_plain: Regex
+    article_before: Regex
+    noun_after: Regex
+    time_of_day_after: Regex
+    time_end_after: Regex
+    not_a_time_after: Regex
+    counted_word: Regex
+    model_before: Regex
+    digits_letters: Regex
+    digits_ordinal: Regex
+    unit_after: Regex
+    address_parts: Regex
+    initial_before: Regex
+    initial_after: Regex
+    opening_before: Regex
+    next_token: Regex
+    capital_before: Regex
+    word_before: Regex
+    dash_between_digits: Regex
+    inline: Regex
+    dots: Regex
+    spaced_minus: Regex
+    joined_minus: Regex
+    dashes: Regex
+    without: Regex
+    with_slash: Regex
+    not_applicable: Regex
+    height: Regex
+    height_feet: Regex
+    cents: Regex
+    time_zone: Regex
+    dot_time_half: Regex
+    dot_time: Regex
+    dot_times: Regex
+    time_range: Regex
+    hour_range: Regex
+    time: Regex
+    hour: Regex
+    slash_pairs: Regex
+    full_slash_date: Regex
+    iso_date: Regex
+    iso_slash_date: Regex
+    dot_date: Regex
+    slash_date: Regex
+    month_days: Regex
+    days_month: Regex
+    month_day: Regex
+    day_month: Regex
+    phone: Regex
+    short_phone: Regex
+    version: Regex
+    v_version: Regex
+    named_version: Regex
+    minus: Regex
+    by: Regex
+    times: Regex
+    dimensions: Regex
+    chat_form: Regex
+    decade: Regex
+    ordinal: Regex
+    resolution: Regex
+    percent_range: Regex
+    percent: Regex
+    mixed_fraction: Regex
+    fraction: Regex
+    year_range: Regex
+    short_years: Regex
+    range: Regex
+    times_x: Regex
+    power: Regex
+    sizes: Regex
+    number_sign: Regex
+    number_sign_code: Regex
+    hashtag: Regex
+    about: Regex
+    comparison: Regex
+    ti: Regex
+    ref_no: Regex
+    circa: Regex
+    initial: Regex
+    pronoun_pair: Regex
+    dotted: Regex
+    abbreviation: Regex
+    number: Regex
+    slash_between_letters: Regex
+    spaced_comparison: Regex
+    symbol: Regex
+    small_then_capitals: Regex
+    word_parts: Regex
+    token: Regex
+    hiss_after: Regex
+    reply_after: Regex
+    /// Where a single letter stands for something and is named: "a=10", "b>a", "(k)".
+    letter_places: Vec<Regex>
+}
+
+fn Patterns.load(k: Chars, units: str) -> Patterns {
+    Patterns {
+        compared: Regex.new(k, r#"(?P<gap>[ \t]?)(?P<sign>>=|<=|!=|[<>≥≤≠])(?P=gap)"#, false),
+        value_before: Regex.new(k, r#"(?:(?<![\w.,])\d[\d.,]*%?|(?<![\w'’.-])[A-Za-z]|[)\]])$"#, false),
+        value_after: Regex.new(k, r#"(?:[-+]?[$£€¥₹]?\d[\d.,]*%?(?!\w)|\.\d|[A-Za-z](?![\w'’])|[(\[])"#, false),
+        angles: Regex.new(k, r#"(?<![\w)\x{E001}\x{E006}])<[A-Za-z0-9/!?][^<>(){}+*;|\n]*>|(?<=[\w\x{E001}\x{E006}])<[^<>(){}+*;|\n]{1,80}>(?![\w$])|</?[A-Za-z][\w-]+/?>"#, false),
+        joined_comparison: Regex.new(k, r#"(?<=[\w)\x{E001}\x{E006}])[<>](?=[\w(\x{E000}]|\.\d| minus \d)"#, false),
+        figure_before: Regex.new(k, r#"(?<![\w.,])\d[\d.,]*%?$"#, false),
+        figure_after: Regex.new(k, r#"(?:\d[\d.,]*%?(?!\w)|\.\d| minus \d)"#, false),
+        letter_before: Regex.new(k, r#"(?:(?<![\w'’.])[A-Za-z]|[)\x{E001}])$"#, false),
+        letter_after: Regex.new(k, r#"(?:[A-Za-z](?![\w'’])|[(\x{E000}])"#, false),
+        emoji: Regex.new(k, r#"[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{1F1E6}-\x{1F1FF}\x{2190}-\x{21FF}\x{2B00}-\x{2BFF}\x{FE0F}\x{200D}\x{20E3}]+"#, false),
+        emoticon: Regex.new(k, r#"(?<![A-Za-z0-9])(?:[:;=]['^-]?[DPpOo3|/\\*\]\[}{><]+|[)(\]\[][-^']?[:;=]|<3+|</3|\^_?\^|-_-|[oO]_[oO]|>_<|T_T|\\o/|:'[()])(?![A-Za-z0-9])|[:;]['^-]?[)(]+|(?<![A-Za-z0-9)])=['^-]?[)(]+|=['^-]?[)(]+(?![A-Za-z0-9(.$-])|(?<=[A-Za-z]{2})<3+(?![.,]?\d)"#, false),
+        money: Regex.new(k, r#"(?:(?<![\w.])(?P<minus>-)\s?)?(?P<symbol>[$£€¥₹]|(?<![A-Za-z])(?:USD|EUR|GBP|JPY|INR|CHF|CAD|AUD|CNY)(?![A-Za-z]))\s?(?P<inner>-)?(?P<whole>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?P<fraction>\d+))?(?:\s?(?P<scale>thousand|million|billion|trillion|bn|[kKmMbB])(?![A-Za-z]))?"#, false),
+        money_after: Regex.new(k, r#"(?:(?<![\w.])(?P<minus>-)\s?)?(?<![\w.,^])(?P<whole>\d{1,3}(?:,\d{3})+|[1-9]\d{0,2}(?: \d{3})+|\d+)(?:\.(?P<fraction>\d+))?\s?(?P<symbol>[$£€¥₹](?![\w$£€¥₹])|(?:USD|EUR|GBP|JPY|INR|CHF|CAD|AUD|CNY)(?![A-Za-z]))"#, false),
+        range_before_sign: Regex.new(k, r#"(?<![\w.,-])(\d[\d,]*(?:\.\d+)?)-(?=\d[\d,]*(?:\.\d+)?\s?(?:[$£€¥₹](?![\w$£€¥₹])|(?:USD|EUR|GBP|JPY|INR|CHF|CAD|AUD|CNY)(?![A-Za-z])))"#, false),
+        continental: Regex.new(k, r#"(?<![\w.,])([1-9]\d{0,2}(?:\.\d{3})+),(\d{1,2})(?!\d|[.,]\d)"#, false),
+        comma_after_sign: Regex.new(k, r#"((?:[$£€¥₹]|(?<![A-Za-z])(?:USD|EUR|GBP|JPY|INR|CHF|CAD|AUD|CNY))\s?-?\d+),(\d{1,2})(?!\d|[.,]\d)"#, false),
+        comma_before_sign: Regex.new(k, r#"(?<![\w.,])(\d+),(\d{1,2})(?=\s?(?:%|[$£€¥₹](?![\w$£€¥₹])|(?:USD|EUR|GBP|JPY|INR|CHF|CAD|AUD|CNY)(?![A-Za-z])))"#, false),
+        formula_end: Regex.new(k, r#"(?<![\w$])(?<!\d\s)\$(?:(?=[^\s\d$.,;:!?)])[^$\n]{0,80}|(?=\d)[^$\n]{0,80}[=^_\\{}+*/<>][^$\n]{0,80}|(?=\s)[^$\n]{0,80}[=^_\\{}+*<>][^$\n]{0,80})\d\s?\$(?![\w$])"#, false),
+        vulgar: Regex.new(k, r#"(?<![\d.,/])(?:(\d+)\s?)?([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅐⅛⅜⅝⅞⅑⅒])"#, false),
+        address: Regex.new(k, r#"(?P<url>(?:https?://|www\.)[^\s<>\"']+)|(?P<mail>[\w.+-]+@[\w-]+(?:\.[\w-]+)+)|(?P<file>(?<![\w@./-])(?P<folder>/?(?:[\w~-]+/)+)?(?P<stem>[\w-]+(?:\.[\w-]+)*)\.(?P<ending>[A-Za-z][A-Za-z0-9]{0,9})(?![\w-])(?P<path>/[^\s<>\"']*)?)"#, false),
+        day_range: Regex.new(k, r#"\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Thurs|Thur|Tues|Mon|Tue|Wed|Thu|Fri|Sat|Sun|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\b(\.?)\s?[-–]\s?(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Thurs|Thur|Tues|Mon|Tue|Wed|Thu|Fri|Sat|Sun|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\b(\.?)"#, false),
+        ratio: Regex.new(k, r#"(?<![\d:.,])(\d{1,3}):(\d{1,3}(?:,\d{3})+|\d+)(?![\d:]|[.,]\d)"#, false),
+        code: Regex.new(k, r#"(?<![\w.,/-])(#)?([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+)(?![\w-]|[.,]\d)"#, false),
+        slashed: Regex.new(k, r#"(?<![\w.,/-])(\d+(?:/\d+){2,})(?![\w/]|[.,]\d)"#, false),
+        grouped: Regex.new(k, r#"(?<![\w.,:/#+-])(?P<plus>\+)?(?:(?P<lead>[A-Z]{2}) )?(?P<core>[A-Z0-9]*\d[A-Z0-9]*(?: [A-Z0-9]*\d[A-Z0-9]*)+)(?(lead)(?: (?P<trail>[A-Z]{2})(?![\w]))?)(?![\w]|[.,:/-]\d|\s?[%°])"#, false),
+        glued: Regex.new(k, r#"(?<![\w'.])(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]+(?![\w']|\.\d)"#, false),
+        accented: Regex.new(k, r#"\b(résumé|resumé|exposé|rosé|pâté|maté|saké|lamé)(s?)\b"#, true),
+        clause_break: Regex.new(k, r#"[.!?;…]\s|[()\"]"#, false),
+        decimal_comma: Regex.new(k, r#"\d+,\d{1,2}"#, false),
+        unit: Regex.new(k, r#"(?<![\w.])(\d[\d,]*(?:\.\d+)?)(?:[-–](\d[\d,]*(?:\.\d+)?))?\s?(<UNITS>)(?![A-Za-z])(\.(?=\s+(?-i:[a-z])))?"#.replace("<UNITS>", units), true),
+        area: Regex.new(k, r#"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s?(km|cm|mm|m|ft|mi|yd|in)([²³])"#, false),
+        area_plain: Regex.new(k, r#"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s?(km|cm|mm|m|ft)([23])(?![\w])"#, false),
+        article_before: Regex.new(k, r#"(?:^|[\s(])(a|an|the|this|that|your|my|our|their|his|her|its)\s+$"#, true),
+        noun_after: Regex.new(k, r#"\s+([a-z]+)\b(?!['’])"#, false),
+        time_of_day_after: Regex.new(k, r#"\s?(?:in the (?:morning|afternoon|evening)|at night|tonight|this (?:morning|afternoon|evening)|o'clock)\b"#, true),
+        time_end_after: Regex.new(k, r#"\s*(?:$|[.,;:!?)—]|(?:and|or|to|on|in|the|we|i|you|he|she|they|it|tomorrow|today|tonight|sharp|every|when)\b)"#, true),
+        not_a_time_after: Regex.new(k, r#"\s?(?:%|percent|million|billion|<UNITS>)(?![A-Za-z])"#.replace("<UNITS>", units), true),
+        counted_word: Regex.new(k, r#"(?:[^s]s|people|men|women|children|feet|miles)$"#, false),
+        model_before: Regex.new(k, r#"(?<![A-Za-z])([A-Z]{2,5}) $"#, false),
+        digits_letters: Regex.new(k, r#"\d+[A-Za-z]+"#, false),
+        digits_ordinal: Regex.new(k, r#"\d+(?:s|st|nd|rd|th)"#, false),
+        unit_after: Regex.new(k, r#"\s?(?:<UNITS>)(?![A-Za-z])"#.replace("<UNITS>", units), true),
+        address_parts: Regex.new(k, r#"[A-Z]?[a-z]+|[A-Z]+(?![a-z])"#, false),
+        initial_before: Regex.new(k, r#"(?:([A-Za-z]+)|([A-Z])\.)\s+$"#, false),
+        initial_after: Regex.new(k, r#"\s+(?:([A-Z])\.(?=\s)|([A-Z][a-z'’]+|[A-Z]{2,})\b)"#, false),
+        opening_before: Regex.new(k, r#"[.!?;:\"'(]\s*$"#, false),
+        next_token: Regex.new(k, r#"\s*([A-Za-z]+|\d)"#, false),
+        capital_before: Regex.new(k, r#"[A-Z][a-z]+\s+$"#, false),
+        word_before: Regex.new(k, r#"([A-Za-z]+)\.?\s+$"#, false),
+        dash_between_digits: Regex.new(k, r#"(?<=\d)–(?=\d)"#, false),
+        inline: Regex.new(k, r#"([A-Za-z']+)?\{([^{}]*)\}"#, false),
+        dots: Regex.new(k, r#"\.{3,}"#, false),
+        spaced_minus: Regex.new(k, r#"(?<=\d)\s-\s(?=\d[\d.,]*\s?=)"#, false),
+        joined_minus: Regex.new(k, r#"(?<![\d.,/-])(\d[\d.,]*)-(?=\d[\d.,]*=)"#, false),
+        dashes: Regex.new(k, r#"-{2,}|\s-\s"#, false),
+        without: Regex.new(k, r#"\bw/o\b"#, true),
+        with_slash: Regex.new(k, r#"\bw/(?=\s|$)"#, true),
+        not_applicable: Regex.new(k, r#"\bn/a\b"#, true),
+        height: Regex.new(k, r#"(?<![\w.'])([1-9])\s?(?:'|′)\s?(\d|1[01])\s?(?:\"|''|″|′′)"#, false),
+        height_feet: Regex.new(k, r#"(?<![\w.])([1-9])\s?ft\.?\s?(\d|1[01])\s?in\b\.?"#, false),
+        cents: Regex.new(k, r#"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s?¢"#, false),
+        time_zone: Regex.new(k, r#"(\d{1,2}:[0-5]\d(?:\s?[AaPp]\.?[Mm]\.?)?|\b\d{1,2}\s?[AaPp]\.?[Mm]\.?)\s(ET|CT|MT|PT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|GMT|UTC|BST|CET|CEST|IST|AEST|AEDT|JST)\b"#, false),
+        dot_time_half: Regex.new(k, r#"(?<![\d.,:])(\d{1,2})\.([0-5]\d)(?=\s?[AaPp]\.?[Mm]\b)"#, false),
+        dot_time: Regex.new(k, r#"(?<![\d.,:])(\d{1,2})\.([0-5]\d)(?!\d|\.\d)"#, false),
+        dot_times: Regex.new(k, r#"(?<![\d.,:])(\d{1,2})\.(00|15|30|45)(\s?(?:to|until|till|and|[-—])\s?)(\d{1,2})\.(00|15|30|45)(?!\d|\.\d)"#, false),
+        time_range: Regex.new(k, r#"(\d{1,2}:[0-5]\d(?:\s?[AaPp]\.?[Mm]\.?)?|\b\d{1,2}\s?[AaPp]\.?[Mm]\.?)\s?[-—]\s?(?=\d{1,2}(?::[0-5]\d|\s?[AaPp]\.?[Mm]\b))"#, false),
+        hour_range: Regex.new(k, r#"(?<![\w.,:-])(\d{1,2})\s?[-—]\s?(?=\d{1,2}(?::[0-5]\d)?\s?[AaPp]\.?[Mm]\b)"#, false),
+        time: Regex.new(k, r#"(?<![\d:])(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?:\s?([AaPp])\.[Mm]\.?|\s?([AaPp])[Mm]\b)?(?![\d:])"#, false),
+        hour: Regex.new(k, r#"(?<![\d.:,])(\d{1,2})(?:\s?([AaPp])\.[Mm]\.?|\s?([AaPp])[Mm]\b)(?![A-Za-z])"#, false),
+        slash_pairs: Regex.new(k, r#"(?<![\d/.])(\d{1,2})/(\d{1,2})(?:/(?:\d{4}|\d{2}))?(?![\d/])"#, false),
+        full_slash_date: Regex.new(k, r#"(?<![\d/])\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?![\d/])"#, false),
+        iso_date: Regex.new(k, r#"(?<![\d-])(\d{4})-(\d{1,2})-(\d{1,2})(?![\d-])"#, false),
+        iso_slash_date: Regex.new(k, r#"(?<![\d/])(\d{4})/(\d{1,2})/(\d{1,2})(?![\d/])"#, false),
+        dot_date: Regex.new(k, r#"(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\d|\.\d)"#, false),
+        slash_date: Regex.new(k, r#"(?<![\d/])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])"#, false),
+        month_days: Regex.new(k, r#"\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s?[-—]\s?(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?(?![\d:])"#, false),
+        days_month: Regex.new(k, r#"(?<![\d.,/:-])(\d{1,2})(?:st|nd|rd|th)?\s?[-—]\s?(\d{1,2})(?:st|nd|rd|th)?\s+(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\b(?:,?\s+(\d{4}))?"#, false),
+        month_day: Regex.new(k, r#"\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?\s+(\d{1,2})(st|nd|rd|th)?(?:,?\s+(\d{4}))?(?![\d:])"#, false),
+        day_month: Regex.new(k, r#"(?<![\d.,/:-])(\d{1,2})(?:st|nd|rd|th)?\s+(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\b(\.(?=\s+[a-z\d]))?(?:,?\s+(\d{4}))?"#, false),
+        phone: Regex.new(k, r#"(?<![\d-])(?:\+?(1)[-.\s])?\(?(\d{3})\)?[-.\s](\d{3})[-.\s](\d{4})(?![\d-])"#, false),
+        short_phone: Regex.new(k, r#"(?<![\w.,-])(\d{3})-(\d{4})(?![\w-])"#, false),
+        version: Regex.new(k, r#"(?<![\w.])([vV])?(\d+(?:\.\d+){2,})(?:-(\d+)(?![\w-]|\.\d))?(?![\w])"#, false),
+        v_version: Regex.new(k, r#"(?<![\w.])([vV])(\d+)\.(\d{2,3})(?!\d|\.\d|\w)"#, false),
+        named_version: Regex.new(k, r#"\b(version|ver|release|firmware|patch|kernel|build|python|node|nodejs|ios|ipados|macos|watchos|tvos|android|chrome|firefox|safari|java|php|ruby|rust|swift|kotlin|golang|django|rails|react|angular|vue|docker|kubernetes|ubuntu|debian|fedora|windows|linux|postgres|postgresql|mysql|redis|numpy|pytorch|tensorflow|cuda|xcode|gcc|clang|unity|minecraft|typescript|bluetooth|usb|hdmi|opengl|vulkan|directx|upgrade[ds]?|update[ds]?|downgrade[ds]?)(\.?\s(?:(?:from|to)\s)?)(\d+)\.(\d{2,3})(?:(\s(?:to|or|and)\s)(\d+)\.(\d{2,3}))?(?!\d|\.\d|\s?%|\s(?:percent|million|billion)\b)"#, true),
+        minus: Regex.new(k, r#"(?<![\w.])-(?=\d)"#, false),
+        by: Regex.new(k, r#"(?:(?<=\d)\s?[xX×]|×)\s?(?=\d[\d.,]*\s?(?:mm|cm|km|m|ft|in|inch|inches|feet|foot|metres?|meters?|yards?|yd|px|pixels?)\b)"#, false),
+        times: Regex.new(k, r#"(?<=\d)\s[xX×]\s(?=\d)"#, false),
+        dimensions: Regex.new(k, r#"(?<![\w.,])(\d{1,4})[xX×](\d{1,4})(?![\w.,]|\.\d)"#, false),
+        chat_form: Regex.new(k, r#"(?<![\w/'])[A-Za-z0-9/]*[0-9/][A-Za-z0-9/]*(?![\w/'])"#, false),
+        decade: Regex.new(k, r#"(?<![\w.])'?(\d{2}|\d{4})'?s\b"#, false),
+        ordinal: Regex.new(k, r#"(?<![\w.])(\d+)(?:st|nd|rd|th)\b"#, false),
+        resolution: Regex.new(k, r#"(?<![\w.])(144|240|360|480|540|576|720|900|1080|1440|2160|4320)([pi])\b"#, false),
+        percent_range: Regex.new(k, r#"(?<![\w.,-])(\d+(?:\.\d+)?)[-–](?=\d+(?:\.\d+)?\s?%)"#, false),
+        percent: Regex.new(k, r#"(\d[\d,]*(?:\.\d+)?)\s?%"#, false),
+        mixed_fraction: Regex.new(k, r#"(?<![\d/.,-])(\d+) (\d)/(2|3|4|5|6|8|10|16)(?![\d/]|\.\d)"#, false),
+        fraction: Regex.new(k, r#"(?<![\d/.])(\d+)/(\d+)(?![\d/]|\.\d)"#, false),
+        year_range: Regex.new(k, r#"(?<![\w.,-])(\d{4})[-–](\d{4})(?![\w.,-])"#, false),
+        short_years: Regex.new(k, r#"(?<![\w.,-])(1[1-9]\d\d|20\d\d)[-–](\d\d)(?![\w-]|[.,]\d)"#, false),
+        range: Regex.new(k, r#"(?<![\w.,-])(\d+(?:\.\d+)?)[-–](\d+(?:\.\d+)?)(?![\w-]|[.,]\d)"#, false),
+        times_x: Regex.new(k, r#"(?<![\w.])(\d+)x\b"#, false),
+        power: Regex.new(k, r#"(?<=\d)\^(?=\d)"#, false),
+        sizes: Regex.new(k, r#"(?<![\w-])(XXXL|XXL|XXS|XL|XS|S|M|L)-(XXXL|XXL|XXS|XL|XS|S|M|L)(?![\w-])"#, false),
+        number_sign: Regex.new(k, r#"#(?=\d)"#, false),
+        number_sign_code: Regex.new(k, r#"#(?=[A-Z]{1,4}-?\d)"#, false),
+        hashtag: Regex.new(k, r#"#(?=[A-Za-z])"#, false),
+        about: Regex.new(k, r#"~(?=\s?\d)"#, false),
+        comparison: Regex.new(k, r#"(?<=[\w\s\x{E001}\x{E006}])(>=|<=|!=)(?=[\w\s\x{E000}])"#, false),
+        ti: Regex.new(k, r#"(?<=\d) Ti\b"#, false),
+        ref_no: Regex.new(k, r#"\b([Rr])ef\.\s?[Nn]o\.(?=\s)"#, false),
+        circa: Regex.new(k, r#"(?<![\w.])c\.\s?(?=(?:1[0-9]|20)\d\d\b|\d{3}\b)"#, false),
+        initial: Regex.new(k, r#"(?<![\w.'])([A-Z])\.(?=\s+[A-Z])"#, false),
+        pronoun_pair: Regex.new(k, r#"\b(he|she|him|her|his|hers)/(he|she|him|her|his|hers)\b"#, true),
+        dotted: Regex.new(k, r#"\b((?:[A-Za-z]\.){2,})"#, false),
+        abbreviation: Regex.new(k, r#"\b([A-Za-z]{1,6})\b(\.?)(?![A-Za-z'’])"#, false),
+        number: Regex.new(k, r#"(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|(?<![\w.])\.\d+"#, false),
+        slash_between_letters: Regex.new(k, r#"(?<=[A-Za-z])/(?=[A-Za-z])"#, false),
+        spaced_comparison: Regex.new(k, r#"(?<=\d)\x{E006}?\s?[<>]\s?(?=\d)|(?<=\s)[<>](?=\s)"#, false),
+        symbol: Regex.new(k, r#"[\&@\+=%×÷±©§°≥≤≠≈∞√π]"#, false),
+        small_then_capitals: Regex.new(k, r#"[a-z]+(?:[A-Z][a-z]+)*[A-Z]{2,}(?:'s)?"#, false),
+        word_parts: Regex.new(k, r#"[A-Z]?[a-z']+|[A-Z]+(?![a-z])"#, false),
+        token: Regex.new(k, r#"\x{E000}([A-Za-z ]+)\x{E001}|\x{E003}(.)\x{E003}|('?[A-Za-z]+(?:'[A-Za-z]+)*)|(\d+)|(-)|(\S)"#, false),
+        hiss_after: Regex.new(k, r#"[.!?…,;:—\"')]*(?:\s|$)"#, false),
+        reply_after: Regex.new(k, r#"(?:[.?…,;—]*[\"']?(?:\s|$)|!+[\"']?\s*$)"#, false),
+        letter_places: [
+            Regex.new(k, r#"(?<![\w'’.-])(?P<letter>[Aakur])(?=\x{E006}?\s?[<>!=]?=)"#, false),
+            Regex.new(k, r#"[<>!=]?=\s?(?P<letter>[Aakur])(?![\w'’-]|\s+(?!(?:and|or|then|if|when|where|while|for|is|are|was|but|so|in|to)\b)[A-Za-z])"#, false),
+            Regex.new(k, r#"(?<![\w'’.-])(?P<letter>[Aakur])(?=\x{E006}?[<>+*/^≤≥≠≈×÷±](?:[\w($]|\.\d))"#, false),
+            Regex.new(k, r#"(?<=[\w)\x{E006}][<>+*/^≤≥≠≈×÷±])(?<![Ww]/)(?P<letter>[Aakur])(?![\w'’-])"#, false),
+            Regex.new(k, r#"(?<![\w'’.-])(?P<letter>[Aakur])(?=\x{E006}? [<>+*≤≥≠≈×÷±] (?:[A-Za-z]|\d[\d.,]*)(?![\w'’]))"#, false),
+            Regex.new(k, r#"(?<![\w'’.])(?:[A-Za-z]|\d[\d.,]*)\x{E006}? [<>+*≤≥≠≈×÷±] (?P<letter>[Aakur])(?![\w'’-]|\s+(?!(?:and|or|then|if|when|where|while|for|is|are|was|but|so|in|to)\b)[A-Za-z])"#, false),
+            Regex.new(k, r#"(?<=\()(?P<letter>[Aakur])(?=\)|, )"#, false),
+            Regex.new(k, r#"(?<=, )(?P<letter>[Aakur])(?=\))"#, false),
+            Regex.new(k, r#"(?:(?<=\s)|^)(?P<letter>[akur])(?=\)\s)"#, false),
+        ],
+    }
+}

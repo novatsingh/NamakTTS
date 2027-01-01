@@ -1,0 +1,21 @@
+NamakTTS 0.7.0 incorporates Atlas English voice data and engine sources.
+The local modifications include CPU projections, render scheduling, paragraph
+and prosody planning, style controls, the PCM interface and a command-line client.
+The original Atlas engine in atlas/engine remains separate. The build adapts it
+in generated/ using src/prepare.py. The Namak compiler core is MIT licensed.
+The TTS voice backend, runtime changes and wrapper are distributed under Apache 2.0.
+
+The 65-point control measurements in src/takes.json and their compiled form derive from CREMA-D by H. Cao, D. G. Cooper, M. K. Keutmann, R. C. Gur, A. Nenkova and R. Verma, 2014. The six records are named in src/takes.json. Source https://github.com/CheyneyComputerScience/CREMA-D/tree/master/AudioWAV
+The source database and derived table are available under the Open Database License 1.0, https://opendatacommons.org/licenses/odbl/1-0/ . No source recordings or new model weights are included. See src/performances.py for the extraction method. Use the directory containing the named six WAVs as the script's only argument to rebuild the table in a working copy.
+
+
+atlas-tts
+
+The voice was trained to copy tiny-voca-english by oddadmix (Apache-2.0), https://huggingface.co/oddadmix/tiny-voca-english,
+which is based on tiny-voca by Muhammed Nazeem (Apache-2.0), https://github.com/n4ze3m/tiny-voca.
+
+The text reader in engine/front is a port to Blood of dizione by Muhammed Nazeem (Apache-2.0), https://github.com/n4ze3m/dizione.
+Its data file, atlas_tts/data/front.bin, is built from dizione's tables, its homograph data (Apache-2.0), and the
+CMU Pronouncing Dictionary (atlas/licenses/CMUdict.txt).
+
+The engine is compiled with Blood; its runtime's licences are in atlas/licenses/.

@@ -1,0 +1,449 @@
+/// One word: a CMUdict pronunciation becomes phones of the voice.
+///
+/// CMUdict writes 39 broad phonemes with a stress digit on each vowel. The voice was trained on a narrower
+/// set: flaps, a glottal stop before a syllabic n, r-coloured vowels as single phones, a syllabic l and
+/// several reduced vowels. The rules here add what CMUdict lacks. Many depend on how the vowel is spelled
+/// (the weak vowel of "cabin" is not that of "sofa"), so they work on the pronunciation with the letters
+/// that spell each phoneme (`Aligner`). This follows `dizione/convert.py` rule for rule.
+///
+/// A CMUdict phoneme is one byte like a phone: its place in `BASES`, with its stress digit in the top two
+/// bits, or 3 there for a consonant, which has none.
+namespace front
+
+const CMU_B: u8 = 0
+const CMU_D: u8 = 2
+const CMU_F: u8 = 4
+const CMU_G: u8 = 5
+const CMU_JH: u8 = 7
+const CMU_K: u8 = 8
+const CMU_L: u8 = 9
+const CMU_M: u8 = 10
+const CMU_N: u8 = 11
+const CMU_NG: u8 = 12
+const CMU_R: u8 = 14
+const CMU_S: u8 = 15
+const CMU_T: u8 = 17
+const CMU_W: u8 = 20
+const CMU_Y: u8 = 21
+const CMU_Z: u8 = 22
+const CMU_FIRST_VOWEL: u8 = 24
+const CMU_AA: u8 = 24
+const CMU_AE: u8 = 25
+const CMU_AH: u8 = 26
+const CMU_AO: u8 = 27
+const CMU_AW: u8 = 28
+const CMU_AY: u8 = 29
+const CMU_EH: u8 = 30
+const CMU_ER: u8 = 31
+const CMU_IH: u8 = 33
+const CMU_IY: u8 = 34
+const CMU_UH: u8 = 37
+const CMU_UW: u8 = 38
+/// No phoneme: before the first or after the last.
+const CMU_NONE: u8 = 63
+const NO_STRESS: u8 = 3
+
+/// The CMUdict phonemes in the order of their numbers: 24 consonants, then 15 vowels.
+const BASES: str = "B CH D DH F G HH JH K L M N NG P R S SH T TH V W Y Z ZH AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW"
+
+/// The phone for each CMUdict phoneme said in full.
+fn plain_phone(base: u8) -> u8 {
+    let table: [u8; 39] = [B, CH, D, DH, F, G, H, JH, K, L, M, N, NG, P, R, S, SH, T, TH, V, W, Y, Z, ZH,
+                           AA, AE, UH_OPEN, AW_LONG, OU, AY, EH, ER, EY, IH, IY, OW, OY, U_SHORT, UW]
+    table[base.to_u64()]
+}
+
+/// CMUdict symbols parted by spaces as bytes, or `.None` if a word among them is no CMUdict symbol.
+fn cmu_symbols(bases: Names, text: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < text.len() {
+        while at < text.len() && is_blank(text[at]) { at += 1 }
+        let from = at
+        while at < text.len() && !is_blank(text[at]) { at += 1 }
+        if at == from { break }
+        let last = text[at - 1]
+        let marked = last >= '0' && last <= '2'
+        let base = bases.find(text[from..if marked { at - 1 } else { at }])
+        // A vowel carries a stress digit and a consonant does not.
+        if base == NONE || (base >= CMU_FIRST_VOWEL.to_u32()) != marked { return .None }
+        out.push(base.to_u8() | (if marked { last - '0' } else { NO_STRESS }) << 6)
+    }
+    if out.len() == 0 { .None } else { .Some(out) }
+}
+
+@inline fn is_blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+/// The pronunciation of one word with the letters that spell each phoneme, and what the rules ask of it.
+struct Spelt {
+    word: Vec<u8>
+    bases: Vec<u8>
+    /// 0, 1 or 2 for a vowel, 0 for a consonant.
+    stress: Vec<u8>
+    aligned: bool
+    /// For each phoneme, where its letters start in the word and how many they are.
+    starts: Vec<u64>
+    sizes: Vec<u64>
+}
+
+fn Spelt.new(word: [u8], symbols: [u8], runs: Option<Vec<u8>>) -> Spelt {
+    let w = Spelt { word: word.to_vec(), bases: [], stress: [], aligned: runs is .Some(_), starts: [], sizes: [] }
+    let at: u64 = 0
+    for i in 0..symbols.len() {
+        w.bases.push(symbols[i] & 63)
+        w.stress.push(if symbols[i] >> 6 == NO_STRESS { 0 } else { symbols[i] >> 6 })
+        let size = if runs is .Some(r) { r[i].to_u64() } else { 0 }
+        w.starts.push(at)
+        w.sizes.push(size)
+        at += size
+    }
+    move w
+}
+
+@inline fn Spelt.count(w: Spelt) -> i64 { w.bases.len().to_i64() }
+fn Spelt.base(w: Spelt, i: i64) -> u8 { if i >= 0 && i < w.count() { w.bases[i.to_u64()] } else { CMU_NONE } }
+fn Spelt.vowel(w: Spelt, i: i64) -> bool { i >= 0 && i < w.count() && w.bases[i.to_u64()] >= CMU_FIRST_VOWEL }
+fn Spelt.unstressed(w: Spelt, i: i64) -> bool { w.vowel(i) && w.stress[i.to_u64()] == 0 }
+/// The letters of phoneme `i`.
+fn Spelt.run(w: Spelt, i: i64) -> [u8] {
+    let i = i.to_u64()
+    w.word[w.starts[i]..w.starts[i] + w.sizes[i]]
+}
+/// The vowel letters among the letters of phoneme `i`.
+fn Spelt.letters(w: Spelt, i: i64) -> Vec<u8> { [c for c in w.run(i) if is_vowel_letter(c)] }
+fn Spelt.before(w: Spelt, i: i64) -> [u8] { if w.aligned { w.word[..w.starts[i.to_u64()]] } else { w.word[0..0] } }
+fn Spelt.after(w: Spelt, i: i64) -> [u8] {
+    if w.aligned { w.word[w.starts[i.to_u64()] + w.sizes[i.to_u64()]..] } else { w.word[0..0] }
+}
+/// True when exactly `rest` follows phoneme `i` to the end of the word.
+fn Spelt.ends_with(w: Spelt, i: i64, rest: [u8]) -> bool {
+    if w.count() - i - 1 != rest.len().to_i64() { return false }
+    for j in 0..rest.len() { if w.bases[i.to_u64() + 1 + j] != rest[j] { return false } }
+    true
+}
+fn Spelt.first_vowel(w: Spelt, i: i64) -> bool {
+    for j in 0..i.to_u64() { if w.bases[j] >= CMU_FIRST_VOWEL { return false } }
+    true
+}
+/// The stress of the next vowel after `i`; 0 when there is none.
+fn Spelt.next_vowel_stress(w: Spelt, i: i64) -> u8 {
+    for j in i.to_u64() + 1..w.bases.len() { if w.bases[j] >= CMU_FIRST_VOWEL { return w.stress[j] } }
+    0
+}
+/// Phoneme `i` is the "e" of an unstressed be-, de-, re- or pre-.
+fn Spelt.weak_prefix(w: Spelt, i: i64) -> bool {
+    if !w.aligned || !w.first_vowel(i) || !is(w.letters(i), "e") { return false }
+    if !(starts(w.word, "be") || starts(w.word, "de") || starts(w.word, "re") || starts(w.word, "pre")) { return false }
+    let b = w.before(i)
+    is(b, "b") || is(b, "d") || is(b, "r") || is(b, "pr")
+}
+/// Whether the letters of phonemes `i` and `j` together have the letter `c`.
+fn Spelt.spelled_with(w: Spelt, i: i64, j: i64, c: u8) -> bool { has_byte(w.run(i), c) || has_byte(w.run(j), c) }
+
+@inline fn is_vowel_letter(c: u8) -> bool { c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y' }
+@inline fn is(a: [u8], b: str) -> bool { std.bytes.eq(a, b) }
+fn starts(a: [u8], b: str) -> bool {
+    let p: [u8] = b
+    a.len() >= p.len() && std.bytes.eq(a[..p.len()], p)
+}
+fn ends(a: [u8], b: str) -> bool {
+    let p: [u8] = b
+    a.len() >= p.len() && std.bytes.eq(a[a.len() - p.len()..], p)
+}
+fn has_byte(a: [u8], c: u8) -> bool {
+    for x in a { if x == c { return true } }
+    false
+}
+/// Whether `part` occurs in `a`.
+fn has_part(a: [u8], part: str) -> bool {
+    let p: [u8] = part
+    if p.len() > a.len() { return false }
+    for i in 0..=a.len() - p.len() { if std.bytes.eq(a[i..i + p.len()], p) { return true } }
+    false
+}
+
+/// AO + R: the closer vowel of "more", "four", "door", "port" and "story", or the opener one of "for",
+/// "short" and "war". American speech merges them; the voice has both, so the choice follows the spelling.
+fn north_or_force(w: Spelt, i: i64, before_vowel: bool) -> u8 {
+    if !w.aligned { return AW_LONG }
+    let spelled = w.letters(i)
+    if is(spelled, "oa") || is(spelled, "oo") || is(spelled, "ou") { return O_LONG }
+    if !is(spelled, "o") { return AW_LONG }
+    // The letters after the "o", which normally start with "r"; `rest` is what follows that.
+    let run = w.run(i)
+    let o: u64 = 0
+    while run[o] != 'o' { o += 1 }
+    let tail = run[o + 1..].to_vec()
+    tail.push_bytes(w.after(i))
+    let rest: [u8] = if tail.len() > 0 { tail[1..] } else { tail[0..0] }
+    if !before_vowel {
+        if starts(rest, "e") { return O_LONG }                                   // more, store, before
+        if ends(w.before(i), "p") && starts(rest, "t") { return O_LONG }         // port, support, important
+        for s in ["forc", "ford", "sword", "worn", "torn", "sworn", "borne", "shorn", "pork", "divorc"] {
+            if has_part(w.word, s) { return O_LONG }
+        }
+        return AW_LONG
+    }
+    if starts(rest, "r") { return AW_LONG }                                      // horror, torrent
+    if is(rest, "y") || is(rest, "ies") || is(rest, "ied") || is(rest, "a") || is(rest, "as") || is(rest, "ah") || is(rest, "er")
+        || is(rest, "ers") || starts(rest, "ia") || starts(rest, "io") || starts(rest, "iu") || starts(rest, "ing") || starts(rest, "age") {
+        return O_LONG                                                            // story, flora, memorial, boring, storage
+    }
+    AW_LONG
+}
+
+/// A reduced vowel written "i": the barred i of "possible", "quality" and "terrify", the happy vowel of
+/// "beautiful", otherwise the i of "sit".
+fn weak_i(w: Spelt, i: i64) -> u8 {
+    let nxt = w.base(i + 1)
+    let nxt2 = w.base(i + 2)
+    if nxt == CMU_F && nxt2 == CMU_AH && w.base(i + 3) == CMU_L { return I_SHORT }
+    if (nxt == CMU_T && nxt2 == CMU_IY) || (nxt == CMU_B && (nxt2 == CMU_AH || nxt2 == CMU_L)) || (nxt == CMU_F && nxt2 == CMU_AY) { return I_BARRED }
+    if nxt == CMU_T && w.ends_with(i, [CMU_T]) && (w.base(i - 1) == CMU_R || w.base(i - 1) == CMU_ER) && ends(w.word, "ite") { return I_BARRED }
+    IH
+}
+
+/// A reduced vowel written "e" outside a weak prefix.
+fn weak_e(w: Spelt, i: i64) -> u8 {
+    let nxt = w.base(i + 1)
+    let prev = w.base(i - 1)
+    if nxt == CMU_T && (w.ends_with(i, [CMU_T]) || w.ends_with(i, [CMU_T, CMU_S])) {
+        return if prev == CMU_L { SCHWA } else if prev == CMU_R { I_BARRED } else { IH }       // bracelet; secret; pocket
+    }
+    if nxt == CMU_S && (w.ends_with(i, [CMU_S, CMU_T]) || w.ends_with(i, [CMU_S, CMU_T, CMU_L, CMU_IY])) { return IH }  // nearest, honestly
+    if nxt == CMU_JH { return IH }                                                // college, knowledge
+    if nxt == CMU_K && w.base(i + 2) == CMU_T { return EH }                       // perfect, subject
+    if nxt == CMU_D && w.ends_with(i, [CMU_D]) { return IH }                      // naked, wicked
+    SCHWA
+}
+
+fn is_sibilant(base: u8) -> bool { base == CMU_S || base == CMU_Z || base == 16 || base == 23 || base == 1 || base == CMU_JH }
+
+/// The vowel of "-ed" after t or d and of "-es" after a hissing sound.
+fn inflection(w: Spelt, i: i64) -> bool {
+    if i + 1 >= w.count() || (w.aligned && !w.spelled_with(i, i + 1, 'e')) { return false }
+    let nxt = w.base(i + 1)
+    let prev = w.base(i - 1)
+    if nxt == CMU_D && (prev == CMU_T || prev == CMU_D) && (w.ends_with(i, [CMU_D]) || w.ends_with(i, [CMU_D, CMU_L, CMU_IY])) { return true }
+    nxt == CMU_Z && is_sibilant(prev) && w.ends_with(i, [CMU_Z])
+}
+
+/// An unstressed first vowel right before the stressed syllable: the weak prefixes of "before", "return",
+/// "expect", "enjoy". 0 if no rule applies.
+fn first_syllable(w: Spelt, i: i64) -> u8 {
+    if !w.aligned || !w.first_vowel(i) || w.next_vowel_stress(i) == 0 { return 0 }
+    let word: [u8] = w.word
+    if i == 0 && starts(word, "e") {
+        if starts(word, "ex") { return EH }
+        if word.len() > 2 && (word[1] == 'n' || word[1] == 'm' || word[1] == 's') && !is_vowel_letter(word[2]) && word[2] != word[1] {
+            return EH                                                             // enjoy, embrace, escape
+        }
+        return IH                                                                 // eleven, effect, enough
+    }
+    if w.weak_prefix(i) {
+        if starts(word, "pre") || (starts(word, "be") && word.len() > 2 && (word[2] == 'c' || word[2] == 'g')) { return IH }  // prevent; because
+        return I_BARRED                                                           // before, return, decide
+    }
+    if is(w.letters(i), "i") && starts(word, "di") && word.len() > 3 && !is_vowel_letter(word[2]) && word[2] != 's' && is_vowel_letter(word[3]) {
+        return I_BARRED                                                           // divide, direct
+    }
+    0
+}
+
+/// The sound of an unstressed AH or IH.
+fn reduced(w: Spelt, i: i64) -> u8 {
+    let name = w.base(i)
+    let spelled = w.letters(i)
+    let nxt = w.base(i + 1)
+    let prev = w.base(i - 1)
+    if name == CMU_IH && nxt == CMU_NG { return IH }
+    if inflection(w, i) { return I_BARRED }
+    if name == CMU_AH {
+        if prev == CMU_Y && w.spelled_with(i - 1, i, 'u') { return U_SHORT }      // popular, document
+        if i == 0 && starts(w.word, "a") { return A_WEAK }                        // about, again
+        if i == 0 && nxt == CMU_N && starts(w.word, "un") { return UH_OPEN }      // until, unhappy
+        if is(spelled, "a") && starts(w.run(i), "a") {
+            let b = w.before(i)
+            if is(b, "dis") || is(b, "mis") || is(b, "un") || is(b, "in") || is(b, "re") || is(b, "non") || is(b, "over") || is(b, "pre") {
+                return A_WEAK                                                     // disappoint, inability
+            }
+        }
+    }
+    let prefix = first_syllable(w, i)
+    if prefix != 0 { return prefix }
+    if is(spelled, "e") && (nxt == CMU_K || nxt == CMU_G) && starts(w.run(i + 1), "x") && w.next_vowel_stress(i) != 0 { return EH }  // unexpected
+    if is(spelled, "i") || is(spelled, "ai") || is(spelled, "ui") || is(spelled, "y") { return weak_i(w, i) }
+    if is(spelled, "e") { return weak_e(w, i) }
+    if is(spelled, "a") {
+        if nxt == CMU_JH || (nxt == CMU_N && w.base(i + 2) == CMU_JH) { return IH }  // village, orange
+        if nxt == CMU_S && w.ends_with(i, [CMU_S]) && ends(w.word, "ace") { return IH }  // palace, surface
+        if name == CMU_IH && !(nxt == CMU_T && w.ends_with(i, [CMU_T])) { return IH }   // character; but private
+        return SCHWA
+    }
+    if name == CMU_AH && nxt == CMU_M && w.ends_with(i, [CMU_M]) && ends(w.word, "ome") { return UH_OPEN }  // handsome, welcome
+    if name == CMU_IH && !(is(spelled, "o") || is(spelled, "u") || is(spelled, "ou")) { IH } else { SCHWA }
+}
+
+/// An IY without the main stress, as a phone with its stress.
+fn unstressed_iy(w: Spelt, i: i64) -> u8 {
+    let nxt = w.base(i + 1)
+    if nxt == CMU_NONE || w.ends_with(i, [CMU_Z]) || w.ends_with(i, [CMU_D]) { return I_SHORT }      // happy, stories, married
+    if w.vowel(i + 1) { return if nxt == CMU_IH && w.base(i + 2) == CMU_NG { I_SHORT } else { IH } }   // carrying; video, earlier
+    if w.weak_prefix(i) { return if w.next_vowel_stress(i) == 1 { I_BARRED } else { phone(IY, 2) } }   // remind; reconsider
+    IH                                                                                                 // anything, happiness
+}
+
+fn is_ire_ending(a: [u8]) -> bool {
+    is(a, "ing") || is(a, "ings") || is(a, "ingly") || is(a, "able") || is(a, "y") || is(a, "er") || is(a, "ers") || is(a, "est")
+}
+
+/// The form of `word` said alone. `symbols` is its CMUdict pronunciation and `runs` how many letters spell
+/// each phoneme, when that is known.
+fn convert(word: [u8], symbols: [u8], runs: Option<Vec<u8>>) -> Vec<u8> {
+    let w = Spelt.new(word, symbols, runs)
+    let out: Vec<u8> = []
+    let i: i64 = 0
+    while i < w.count() {
+        let name = w.base(i)
+        let stress = w.stress[i.to_u64()]
+        let nxt = w.base(i + 1)
+        if name < CMU_FIRST_VOWEL {
+            if name == CMU_Y && nxt == CMU_AH && w.unstressed(i + 1) && (w.base(i - 1) == CMU_N || w.base(i - 1) == CMU_L) && w.base(i + 2) != CMU_L
+                && (!w.aligned || w.spelled_with(i, i + 1, 'i')) {
+                out.push(IA)                                                      // opinion, million, brilliant
+                i += 2
+                continue
+            }
+            out.push(plain_phone(name))
+            i += 1
+            continue
+        }
+        let before_vowel = w.vowel(i + 2)                                         // only means something before an R
+        if name == CMU_ER {
+            out.push(if stress != 0 { phone(ER, stress) } else { ER_WEAK })
+            if nxt == CMU_R { i += 1 }
+            if w.vowel(i + 1) { out.push(R) }                                     // around, history
+        } else if nxt == CMU_R && name == CMU_AW {
+            out.push(phone(OU, stress))                                           // hour, flour
+            out.push(ER_WEAK)
+            if before_vowel { out.push(R) }
+            i += 1
+        } else if nxt == CMU_R && (name == CMU_AA || name == CMU_AO || name == CMU_IH || name == CMU_IY || name == CMU_EH || name == CMU_UH
+            || name == CMU_UW || name == CMU_AY) {
+            let quality = AR
+            let single = AR
+            if name == CMU_AA {
+                quality = AA
+            } else if name == CMU_AO {
+                quality = north_or_force(w, i, before_vowel)
+                single = if quality == O_LONG { OR_CLOSE } else { OR_OPEN }
+            } else if name == CMU_IH || name == CMU_IY {
+                let spelled = w.letters(i)
+                quality = if stress != 0 && (is(spelled, "e") || is(spelled, "eo")) { IA } else { IH }      // zero, period; hearing, spirit
+                single = IR
+            } else if name == CMU_EH {
+                let follows = w.run(i + 1).to_vec()
+                follows.push_bytes(w.after(i + 1))
+                let doubled = starts(follows, "rr") || (ends(w.run(i), "r") && starts(w.run(i + 1), "r"))
+                quality = if is(w.letters(i), "a") && doubled { AE } else { EH }  // marry; very
+                single = AIR
+            } else if name == CMU_UH || name == CMU_UW {
+                quality = UR                                                      // "during" keeps the r-coloured vowel and adds an r
+                single = UR
+            } else {
+                quality = if !w.aligned || is_ire_ending(w.after(i + 1)) { IRE } else { AY }   // hiring; pirate
+                single = IRE
+            }
+            if before_vowel {
+                out.push(phone(quality, stress))
+                out.push(R)
+            } else {
+                out.push(phone(single, stress))
+            }
+            i += 1
+        } else if name == CMU_AY && nxt == CMU_ER && w.unstressed(i + 1) && is(w.run(i + 1), "er") && !is(w.run(i), "i") {
+            out.push(phone(AY, stress))                                           // higher, buyer, flyer: a word plus "-er"
+        } else if name == CMU_AY && nxt == CMU_ER && w.unstressed(i + 1) {
+            out.push(phone(IRE, stress))                                          // fire, tired, iron
+            i += 1
+            if w.vowel(i + 1) { out.push(R) }
+        } else if name == CMU_AY && nxt == CMU_AH && w.unstressed(i + 1) {
+            out.push(phone(IA_WIDE, stress))                                      // quiet, society
+            i += 1
+        } else if name == CMU_IY && nxt == CMU_AH && w.unstressed(i + 1) && !w.weak_prefix(i) {
+            let after = w.base(i + 2)
+            if stress != 1 && (after == CMU_L || after == CMU_D || after == CMU_T || (after == CMU_N && w.base(i + 3) == CMU_S)) {
+                out.push(IH)                                                      // material, period, immediate, experience
+            } else {
+                out.push(phone(IA, stress))                                       // idea, various, museum
+                i += 1
+            }
+        } else if stress == 0 && name == CMU_AH && nxt == CMU_N && w.base(i - 1) == CMU_T && w.base(i + 2) != CMU_T && out.len() >= 2
+            && place_of(out[out.len() - 1]) == T && is_vowel(out[out.len() - 2]) && stress_of(out[out.len() - 2]) != 0 {
+            out[out.len() - 1] = with_stress(STOP, stress_of(out[out.len() - 1]))  // button, certain, frightened
+            out.push(N_WHOLE)
+            i += 1
+        } else if stress == 0 && name == CMU_AH && nxt == CMU_W && w.base(i + 2) == CMU_AH && w.unstressed(i + 2) && w.spelled_with(i, i + 1, 'u') {
+            out.push(UW)                                                          // usual, individual: the "u" of "-ual"
+            i += 1
+        } else if stress == 0 && name == CMU_AH && nxt == CMU_L && i > 0 && !(w.vowel(i + 2) && w.stress[(i + 2).to_u64()] != 0) {
+            if is(w.letters(i), "i") && w.vowel(i + 2) {
+                out.push(IH)                                                      // family, easily
+            } else if w.base(i - 1) == CMU_Y && w.spelled_with(i - 1, i, 'u') {
+                out.push(U_SHORT)                                                 // popular, regular
+            } else {
+                out.push(L_WHOLE)                                                 // little, finally
+                i += 1
+            }
+        } else if stress == 0 && (name == CMU_AH || name == CMU_IH) {
+            out.push(reduced(w, i))
+        } else if name == CMU_IY && (stress == 0 || (stress == 2 && nxt == CMU_NONE)) {
+            out.push(unstressed_iy(w, i))
+        } else if stress == 0 && name == CMU_AE && i == 0 && (starts(w.word, "ad") || starts(w.word, "acc")) && (nxt == CMU_D || nxt == CMU_K) {
+            out.push(A_WEAK)                                                      // advice, accept
+        } else if (name == CMU_AA || name == CMU_AO) && is(w.letters(i), "a") && (ends(w.before(i), "w") || ends(w.before(i), "qu")) && nxt == CMU_N {
+            out.push(phone(O_SHORT, stress))                                      // want, quantity
+        } else if name == CMU_AO && is(w.letters(i), "o") {
+            out.push(phone(O_SHORT, stress))                                      // long, off, lost
+        } else {
+            out.push(phone(plain_phone(name), stress))
+        }
+        i += 1
+    }
+    flap(mut out)
+    for j in 1..out.len() {
+        let j = j - 1
+        if place_of(out[j]) == N && (place_of(out[j + 1]) == K || place_of(out[j + 1]) == G) { out[j] = with_stress(NG, stress_of(out[j])) }  // income
+    }
+    settle_stress(mut out)
+    move out
+}
+
+/// A t between a vowel (or r) and an unstressed vowel is the quick one: water, city, party.
+fn flap(mut out: Vec<u8>) {
+    if out.len() < 3 { return }
+    for j in 1..out.len() - 1 {
+        if place_of(out[j]) != T { continue }
+        let before = place_of(out[j - 1])
+        let after = place_of(out[j + 1])
+        if (before < FIRST_VOWEL && before != R) || before == N_WHOLE || before == L_WHOLE || after < FIRST_VOWEL || after == N_WHOLE { continue }
+        // A last "o" is weak whatever stress CMUdict gives it: potato, photo.
+        let final_o = after == OW && (j + 2 == out.len() || (j + 3 == out.len() && place_of(out[j + 2]) == Z))
+        if stress_of(out[j + 1]) != 0 && !final_o { continue }
+        if (after == SCHWA || after == ER_WEAK) && j + 2 < out.len() && place_of(out[j + 2]) == N { continue }   // skeleton, important, pattern
+        out[j] = with_stress(FLAP, stress_of(out[j]))
+    }
+}
+
+/// One main stress in a word, and no lesser stress on a syllable next to the main one (weekend, notebook).
+fn settle_stress(mut out: Vec<u8>) {
+    let vowels: Vec<u64> = [j for j in 0..out.len() if is_vowel(out[j])]
+    let last_main: u64 = MISS
+    for j in vowels { if stress_of(out[j]) == 1 { last_main = j } }
+    for j in vowels { if stress_of(out[j]) == 1 && j != last_main { out[j] = with_stress(out[j], 2) } }
+    for p in 0..vowels.len() {
+        let j = vowels[p]
+        if stress_of(out[j]) != 2 { continue }
+        if (p > 0 && stress_of(out[vowels[p - 1]]) == 1) || (p + 1 < vowels.len() && stress_of(out[vowels[p + 1]]) == 1) { out[j] = with_stress(out[j], 0) }
+    }
+}

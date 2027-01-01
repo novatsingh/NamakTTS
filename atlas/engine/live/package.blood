@@ -1,0 +1,8 @@
+Package {
+    name: "live"
+    entry: "live.main"
+    deps: [
+        Dep { name: "front", source: .Path { path: "../front" } }
+        Dep { name: "voca", source: .Path { path: "../cpu" }, allow_ffi: true }
+    ]
+}

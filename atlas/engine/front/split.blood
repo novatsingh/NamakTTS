@@ -1,0 +1,161 @@
+/// A text of any length -> the sentences to say one at a time, as the reference cuts them: no break after
+/// a title or an initial or inside a number; a full stop added when the text ends without a mark; and a
+/// sentence too long for the voice cut after commas, else in two between words.
+namespace front
+
+const BYTE_ORDER_MARK: u32 = 0xFEFF
+
+/// A sentence of the text: where it stands, and whether a paragraph ends after it.
+@derive(Copy) struct Part { at: Run, ends_paragraph: bool }
+
+/// `text` (UTF-8) with every run of blanks made one space and none at the ends, and a full stop added if it
+/// ends without a mark. `breaks` gets the places of the spaces that stand for a blank line or more. A whole
+/// book goes through here before any task starts, so `out` is written in place, not grown.
+@overflow(wrap)
+fn tidy(k: Chars, text: [u8], mut out: Vec<u32>, mut breaks: Vec<u64>) {
+    out.clear()
+    out.append_copy(Vec.filled<u32>(text.len() + 1, 0))
+    let n: u64 = 0
+    let lines: u64 = 0
+    let gap = false
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i].to_u32()
+        if c < 128 {
+            i += 1
+        } else {
+            let (wide, size) = char_at(text, i)
+            c = wide
+            i += size
+        }
+        if c <= ' ' || c >= 128 {
+            if k.is_space(c) || c == BYTE_ORDER_MARK {
+                gap = true
+                if c == '\n' || c == 0x2029 { lines += if c == '\n' { 1 } else { 2 } }
+                continue
+            }
+        }
+        if gap && n > 0 {
+            if lines >= 2 { breaks.push(n) }
+            out[n] = ' '
+            n += 1
+        }
+        gap = false
+        lines = 0
+        out[n] = c
+        n += 1
+    }
+    out.truncate(n)
+    if out.len() == 0 { return }
+    // The last run of characters: is it, or does it end with, a mark? A face or another sign after the last
+    // word is no mark ("see you :)"), a comma or a colon is one.
+    let from = out.len()
+    while from > 0 && out[from - 1] != ' ' { from -= 1 }
+    let worded = false
+    let stopped = false
+    for i in from..out.len() {
+        if k.is_alnum(out[i]) { worded = true }
+        if final_mark(out[i]) { stopped = true }
+    }
+    let marked = false
+    if worded {
+        // Quotation marks and brackets may stand after the last mark: She said "go!"
+        let to = out.len()
+        while to > from && closing(out[to - 1]) { to -= 1 }
+        marked = to > from && (final_mark(out[to - 1]) || out[to - 1] == ',' || out[to - 1] == ';' || out[to - 1] == ':')
+    } else {
+        marked = stopped || (out.len() - from == 1 && (out[from] == ',' || out[from] == ';' || out[from] == ':'))
+    }
+    if !marked { out.push('.') }
+}
+
+@inline fn final_mark(c: u32) -> bool { c == '.' || c == '!' || c == '?' || c == ELLIPSIS }
+@inline fn closing(c: u32) -> bool { c == '"' || c == '\'' || c == 0x201D || c == 0x2019 || c == ')' || c == ']' || c == 0xBB }
+@inline fn ascii_word(c: u32) -> bool { ascii_alnum(c) || c == '_' }
+
+/// True when the full stop that ends `text` ends no sentence: it follows a title, an abbreviation or an initial.
+fn not_an_end(text: [u32]) -> bool {
+    let n = text.len()
+    if n < 2 || text[n - 1] != '.' { return false }
+    let stop = n - 1
+    // A single letter that stands alone: "J. R. R. Tolkien".
+    if ascii_letter(text[stop - 1]) && (stop == 1 || !ascii_word(text[stop - 2])) { return true }
+    for word in ["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "no", "inc", "ltd", "co", "e.g", "i.e", "a.m", "p.m"] {
+        let size = word.len()
+        if stop >= size && low_is(text[stop - size..stop], word) && (stop == size || !ascii_word(text[stop - size - 1])) { return true }
+    }
+    false
+}
+
+/// The sentences of the tidied text `t`.
+@overflow(wrap)
+fn sentences(k: Chars, t: [u32], breaks: [u64]) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let n = t.len()
+    let start: u64 = 0
+    let next_break: u64 = 0
+    // Whether the sentence so far has a letter or a digit: one without says nothing.
+    let worded = false
+    for i in 0..=n {
+        if i < n {
+            let c = t[i]
+            if c != ' ' {
+                if !worded && k.is_alnum(c) { worded = true }
+                continue
+            }
+            // A sentence ends at a space after a final mark, or after one with a closing quotation mark or
+            // bracket, where a capital or a digit follows, perhaps after an opening one.
+            if i == 0 || i + 1 >= n { continue }
+            let after_mark = final_mark(t[i - 1]) || (i >= 2 && final_mark(t[i - 2]) && (t[i - 1] == '"' || t[i - 1] == '\'' || t[i - 1] == ')' || t[i - 1] == ']'))
+            if !after_mark { continue }
+            let at = if (t[i + 1] == '"' || t[i + 1] == '\'' || t[i + 1] == '(' || t[i + 1] == '[') && i + 2 < n { i + 2 } else { i + 1 }
+            if !(ascii_upper(t[at]) || ascii_digit(t[at])) && !(ascii_upper(t[i + 1]) || ascii_digit(t[i + 1])) { continue }
+            if not_an_end(t[start..i]) { continue }
+        } else if start >= n {
+            break
+        }
+        while next_break < breaks.len() && breaks[next_break] < i { next_break += 1 }
+        let ends_paragraph = i == n || (next_break < breaks.len() && breaks[next_break] == i)
+        if worded {
+            out.push(Part { at: Run { from: start, to: i }, ends_paragraph })
+        } else if ends_paragraph && out.len() > 0 {
+            out[out.len() - 1].ends_paragraph = true
+        }
+        start = i + 1
+        worded = false
+    }
+    move out
+}
+
+/// The stretch `at` of `t` in smaller pieces: cut after commas and the like if it has any, else in two
+/// between words. Nothing for a single word.
+fn shorter(t: [u32], at: Run) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let start = at.from
+    let words: u64 = 1
+    for i in at.from..at.to {
+        if t[i] != ' ' { continue }
+        words += 1
+        if i > at.from && (t[i - 1] == ',' || t[i - 1] == ';' || t[i - 1] == ':' || t[i - 1] == LONG_DASH) {
+            out.push(Run { from: start, to: i })
+            start = i + 1
+        }
+    }
+    if out.len() > 0 {
+        out.push(Run { from: start, to: at.to })
+        return out
+    }
+    if words < 2 { return out }
+    let half = (words + 1) / 2
+    let seen: u64 = 0
+    for i in at.from..at.to {
+        if t[i] != ' ' { continue }
+        seen += 1
+        if seen == half {
+            out.push(Run { from: at.from, to: i })
+            out.push(Run { from: i + 1, to: at.to })
+            break
+        }
+    }
+    move out
+}

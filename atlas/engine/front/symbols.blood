@@ -1,0 +1,131 @@
+/// The phones the voice knows, and the ids the model takes for them.
+///
+/// A phone here is one byte: its place among the 59 phones, with the stress of its syllable in the top two
+/// bits (0 none, 1 main, 2 lesser). Consonants come first, so a vowel is any place from `FIRST_VOWEL` on.
+namespace front
+
+pub const ID_BOS: u8 = 1
+pub const ID_EOS: u8 = 2
+pub const ID_SPACE: u8 = 3
+/// The id of the first phone. Before it come five special tokens and twelve punctuation marks.
+pub const ID_FIRST_PHONE: u8 = 17
+pub const PHONE_COUNT: u64 = 59
+const FIRST_VOWEL: u8 = 26
+
+const P: u8 = 0
+const B: u8 = 1
+const T: u8 = 2
+const D: u8 = 3
+const K: u8 = 4
+const G: u8 = 5
+const F: u8 = 6
+const V: u8 = 7
+const TH: u8 = 8
+const DH: u8 = 9
+const S: u8 = 10
+const Z: u8 = 11
+const SH: u8 = 12
+const ZH: u8 = 13
+const H: u8 = 14
+const M: u8 = 15
+const N: u8 = 16
+const NG: u8 = 17
+const L: u8 = 18
+const R: u8 = 19
+const Y: u8 = 20
+const W: u8 = 21
+const CH: u8 = 22
+const JH: u8 = 23
+/// The quick "t" of "water".
+const FLAP: u8 = 24
+/// The catch in the throat before the "n" of "button".
+const STOP: u8 = 25
+/// "sofa"
+const SCHWA: u8 = 26
+/// "about"
+const A_WEAK: u8 = 27
+/// "after"
+const ER_WEAK: u8 = 28
+/// "roses"
+const I_BARRED: u8 = 29
+/// "sit"
+const IH: u8 = 30
+/// "happy"
+const I_SHORT: u8 = 31
+/// "see"
+const IY: u8 = 32
+const EH: u8 = 33
+const AE: u8 = 34
+/// "cut"
+const UH_OPEN: u8 = 35
+/// "father"
+const AA: u8 = 36
+/// "long"
+const O_SHORT: u8 = 37
+/// "law"
+const AW_LONG: u8 = 38
+/// "book"
+const U_SHORT: u8 = 39
+const UW: u8 = 40
+/// "her"
+const ER: u8 = 41
+const EY: u8 = 42
+const AY: u8 = 43
+const OY: u8 = 44
+const OW: u8 = 45
+/// "cow"
+const OU: u8 = 46
+/// "idea"
+const IA: u8 = 47
+/// "more", without its r
+const O_LONG: u8 = 48
+/// "star"
+const AR: u8 = 49
+/// "for"
+const OR_OPEN: u8 = 50
+/// "more"
+const OR_CLOSE: u8 = 51
+/// "near"
+const IR: u8 = 52
+/// "there"
+const AIR: u8 = 53
+/// "sure"
+const UR: u8 = 54
+/// "fire"
+const IRE: u8 = 55
+/// "quiet"
+const IA_WIDE: u8 = 56
+/// "little"
+const L_WHOLE: u8 = 57
+/// "button"
+const N_WHOLE: u8 = 58
+
+@inline fn phone(place: u8, stress: u8) -> u8 { place | stress << 6 }
+@inline fn place_of(p: u8) -> u8 { p & 63 }
+@inline fn stress_of(p: u8) -> u8 { p >> 6 }
+@inline fn is_vowel(p: u8) -> bool { p & 63 >= FIRST_VOWEL }
+@inline fn with_stress(p: u8, stress: u8) -> u8 { p & 63 | stress << 6 }
+
+/// The phones as they are written in the tables, in order.
+fn phone_list() -> Vec<str> {
+    ["p", "b", "t", "d", "k", "ɡ", "f", "v", "θ", "ð", "s", "z", "ʃ", "ʒ", "h", "m", "n", "ŋ", "l", "ɹ", "j", "w", "tʃ", "dʒ", "ɾ", "ʔ",
+     "ə", "ɐ", "ɚ", "ᵻ", "ɪ", "i", "iː", "ɛ", "æ", "ʌ", "ɑː", "ɔ", "ɔː", "ʊ", "uː", "ɜː", "eɪ", "aɪ", "ɔɪ", "oʊ", "aʊ", "iə", "oː",
+     "ɑːɹ", "ɔːɹ", "oːɹ", "ɪɹ", "ɛɹ", "ʊɹ", "aɪɚ", "aɪə", "əl", "n̩"]
+}
+
+/// The punctuation marks that are tokens, in the order of their ids from 5: , . ? ! ; : " ' ( ) — …
+pub fn mark_id(mark: u32) -> u8 {
+    if mark == ',' { return 5 }
+    if mark == '.' { return 6 }
+    if mark == '?' { return 7 }
+    if mark == '!' { return 8 }
+    if mark == ';' { return 9 }
+    if mark == ':' { return 10 }
+    if mark == '"' { return 11 }
+    if mark == 39 { return 12 }
+    if mark == '(' { return 13 }
+    if mark == ')' { return 14 }
+    if mark == 0x2014 { return 15 }
+    if mark == 0x2026 { return 16 }
+    0
+}

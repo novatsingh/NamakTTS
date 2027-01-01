@@ -1,0 +1,261 @@
+/// The model for words the dictionary lacks: letters in, CMUdict phonemes out.
+///
+/// Letter embeddings, each letter given two positions, then two layers of GRU read forwards and backwards, and
+/// a layer that names a phoneme or nothing at each position; repeats and nothings are dropped. The sums are
+/// those of `dizione/g2p.py` in 32-bit numbers.
+namespace front
+
+pub struct Guesser {
+    priv slots: u64, priv width: u64
+    /// The size of a layer's state, with unused places at the end to make a multiple of 16.
+    priv wide: u64
+    /// For each ASCII letter, its row in `embed`; 0 for a letter the model does not know.
+    priv letters: Vec<u8>
+    /// The phonemes the model can name, as CMUdict bytes.
+    priv symbols: Vec<u8>
+    priv weights: Vec<f32>
+    priv embed: u64, priv slot: u64
+    /// Where each layer's weights start, forwards then backwards: two layers, two directions.
+    priv layers: Vec<u64>
+    priv out: u64, priv out_bias: u64
+}
+
+fn Guesser.load(raw: [u8]) -> Guesser {
+    let head = section(raw, SECTION_G2P)
+    let slots = std.bytes.load_u32_le(head, 0).to_u64()
+    let width = std.bytes.load_u32_le(head, 4).to_u64()
+    let hidden = std.bytes.load_u32_le(head, 8).to_u64()
+    let count = std.bytes.load_u32_le(head, 12).to_u64()
+    let named = std.bytes.load_u16_le(head, 16).to_u64()
+    let letters = Vec.filled<u8>(128, 0)
+    for i in 0..named { letters[head[18 + i].to_u64()] = (i + 1).to_u8() }
+    let symbols: Vec<u8> = [head[18 + named + i * 2] | head[18 + named + i * 2 + 1] << 6 for i in 0..count]
+    let b = section(raw, SECTION_G2P_WEIGHTS)
+    let weights: Vec<f32> = [std.f32.from_bits(std.bytes.load_u32_le(b, i * 4)) for i in 0..b.len() / 4]
+    let embed: u64 = 0
+    let slot = (named + 1) * width
+    let at = slot + slots * width
+    let wide = (hidden + 15) / 16 * 16
+    let layers: Vec<u64> = []
+    for layer in 0..2u64 {
+        let input = if layer == 0 { width } else { wide * 2 }
+        for _ in 0..2u64 {
+            layers.push(at)
+            at += 3 * wide * input + 3 * wide * wide + 6 * wide
+        }
+    }
+    let out = at
+    let out_bias = out + (count + 1) * wide * 2
+    assert out_bias + count + 1 == weights.len()
+    Guesser { slots, width, wide, letters, symbols, weights, embed, slot, layers, out, out_bias }
+}
+
+/// The word with only the letters the model knows, and no apostrophe at either end.
+pub fn Guesser.spellable(g: Guesser, word: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [c for c in word if c < 128 && g.letters[c.to_u64()] != 0]
+    let from: u64 = 0
+    while from < out.len() && out[from] == 39 { from += 1 }
+    let to = out.len()
+    while to > from && out[to - 1] == 39 { to -= 1 }
+    out[from..to].to_vec()
+}
+
+/// `a . b` over the length of `a`, a multiple of 16. Four sums run side by side.
+@overflow(wrap)
+fn dot(a: [f32], b: [f32]) -> f32 {
+    let n = a.len()
+    let b = b[0..n]
+    let s0 = std.simd.f32x4.splat(0.0)
+    let s1 = s0
+    let s2 = s0
+    let s3 = s0
+    for k in 0..n / 16 {
+        let i = k * 16
+        s0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i), std.simd.f32x4.load_slice(b, i), s0)
+        s1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i + 4), std.simd.f32x4.load_slice(b, i + 4), s1)
+        s2 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i + 8), std.simd.f32x4.load_slice(b, i + 8), s2)
+        s3 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i + 12), std.simd.f32x4.load_slice(b, i + 12), s3)
+    }
+    ((s0 + s1) + (s2 + s3)).reduce_add()
+}
+
+/// `a` times each of the four rows of `a.len()` numbers that start at `m[at]`. Every row is added up exactly
+/// as `dot` does it; going four at a time gives the processor sixteen sums to work on instead of four.
+@inline(always) @overflow(wrap)
+fn dots(a: [f32], m: [f32], at: u64) -> [f32; 4] {
+    let n = a.len()
+    // One view per row, each as long as `a`, lets the compiler see that no load can fall outside.
+    let b0 = m[at..at + n]
+    let b1 = m[at + n..at + 2 * n]
+    let b2 = m[at + 2 * n..at + 3 * n]
+    let b3 = m[at + 3 * n..at + 4 * n]
+    let s = [std.simd.f32x4.splat(0.0); 16]
+    for k in 0..n / 16 {
+        for j in 0..4u64 {
+            let i = k * 16 + j * 4
+            let v = std.simd.f32x4.load_slice(a, i)
+            s[j] = std.simd.f32x4.fma(v, std.simd.f32x4.load_slice(b0, i), s[j])
+            s[4 + j] = std.simd.f32x4.fma(v, std.simd.f32x4.load_slice(b1, i), s[4 + j])
+            s[8 + j] = std.simd.f32x4.fma(v, std.simd.f32x4.load_slice(b2, i), s[8 + j])
+            s[12 + j] = std.simd.f32x4.fma(v, std.simd.f32x4.load_slice(b3, i), s[12 + j])
+        }
+    }
+    let sums: [f32; 4] = [0.0; 4]
+    for q in 0..4u64 { sums[q] = ((s[q * 4] + s[q * 4 + 1]) + (s[q * 4 + 2] + s[q * 4 + 3])).reduce_add() }
+    sums
+}
+
+/// `out[t * rows + r] = w[at + r * n ..] . x[t * n ..] + w[bias + r]` for `rows` rows of `n` weights and each
+/// of the `out.len() / rows` rows of `x`. The weights and the rows of `x` can both be more than the
+/// processor keeps close at hand, so a few rows of weights meet a few rows of `x` at a time.
+@overflow(wrap)
+fn rows_times(w: [f32], at: u64, rows: u64, x: [f32], n: u64, bias: u64, mut out: [f32]) {
+    let steps = out.len() / rows
+    let from: u64 = 0
+    while from < steps {
+        let to = std.num.min(steps, from + 16)
+        for r4 in 0..rows / 4 {
+            let r = r4 * 4
+            for t in from..to {
+                let sums = dots(x[t * n..(t + 1) * n], w, at + r * n)
+                for q in 0..4u64 { out[t * rows + r + q] = sums[q] + w[bias + r + q] }
+            }
+        }
+        for r in rows / 4 * 4..rows {
+            let row = w[at + r * n..at + (r + 1) * n]
+            for t in from..to { out[t * rows + r] = dot(row, x[t * n..(t + 1) * n]) + w[bias + r] }
+        }
+        from = to
+    }
+}
+
+/// 1/12!, 1/11! and so on down to 1/0!: the series for `e^r` after its first term, 1/13!.
+const SERIES: [f64; 13] = [1.0 / 479001600.0, 1.0 / 39916800.0, 1.0 / 3628800.0, 1.0 / 362880.0, 1.0 / 40320.0, 1.0 / 5040.0, 1.0 / 720.0,
+    1.0 / 120.0, 1.0 / 24.0, 1.0 / 6.0, 0.5, 1.0, 1.0]
+
+/// `e^x` for each of `xs`, an even number of them, two at a time, right to about one part in 10^16: as good
+/// as the library's, so that the 32-bit numbers made from these come out the same. Beyond 708 either way a
+/// 32-bit number is already nothing or without end, so `x` stops there.
+@overflow(wrap)
+fn exp_all(mut xs: [f64]) {
+    // Adding this constant rounds to a whole number and leaves it in the low bits.
+    let magic = std.simd.f64x2.splat(6755399441055744.0)
+    let raw: [u8; 16] = [0; 16]
+    for k in 0..xs.len() / 2 {
+        let x = std.simd.f64x2.min(std.simd.f64x2.max(std.simd.f64x2.load_slice(xs, k * 2), std.simd.f64x2.splat(-708.0)), std.simd.f64x2.splat(708.0))
+        let t = std.simd.f64x2.fma(x, std.simd.f64x2.splat(1.4426950408889634), magic)
+        let n = t - magic
+        // x = n ln 2 + r, with ln 2 in two parts to keep r exact; then e^r by its series, which is short
+        // because r is under 0.35.
+        let r = std.simd.f64x2.fma(n, std.simd.f64x2.splat(-1.9082149292705877e-10), std.simd.f64x2.fma(n, std.simd.f64x2.splat(-0.6931471803691238), x))
+        let p = std.simd.f64x2.splat(1.0 / 6227020800.0)
+        for term in SERIES { p = std.simd.f64x2.fma(p, r, std.simd.f64x2.splat(term)) }
+        // 2^n, made from its bits.
+        t.store(mut raw, 0)
+        let bits = (std.simd.u64x2.load(raw, 0) + std.simd.u64x2.splat(1023)) << std.simd.u64x2.splat(52)
+        bits.store(mut raw, 0)
+        (p * std.simd.f64x2.load(raw, 0)).store_slice(mut xs, k * 2)
+    }
+}
+
+/// One direction of one GRU layer for several words at once. `x` has the rows of every word one after the
+/// other, `input` numbers each; word `b` has `lengths[b]` rows from row `starts[b]`, and the longest words
+/// come first, so that the words still going at a step are the first few. The result goes into `out`, laid
+/// out as `x` is, from column `column`. The unused places at the end of each row stay zero: their weights
+/// are zero, and half of nothing is nothing.
+///
+/// The words go side by side because of the weights from one step to the next: they are more than the
+/// processor keeps close at hand, and this way each row of them is fetched once for all the words.
+fn Guesser.gru(g: Guesser, at: u64, x: [f32], lengths: [u64], starts: [u64], input: u64, backwards: bool, mut out: [f32], column: u64) {
+    let h = g.wide
+    let w: [f32] = g.weights
+    let w_ih = at
+    let w_hh = w_ih + 3 * h * input
+    let b_ih = w_hh + 3 * h * h
+    let b_hh = b_ih + 3 * h
+    let words = lengths.len()
+    let states = Vec.filled<f32>(words * h, 0.0)
+    let inputs = Vec.filled<f32>(x.len() / input * 3 * h, 0.0)
+    let recurrent = Vec.filled<f32>(words * 3 * h, 0.0)
+    let gates = Vec.filled<f64>(2 * h, 0.0)
+    let twice = Vec.filled<f64>(h, 0.0)
+    rows_times(w, w_ih, 3 * h, x, input, b_ih, mut inputs)
+    let going = words
+    for n in 0..lengths[0] {
+        while lengths[going - 1] <= n { going -= 1 }
+        rows_times(w, w_hh, 3 * h, states[..going * h], h, b_hh, mut recurrent[..going * 3 * h])
+        for b in 0..going {
+            let t = starts[b] + if backwards { lengths[b] - 1 - n } else { n }
+            let i = t * 3 * h
+            let j = b * 3 * h
+            // The two gates are 1 / (1 + e^-x), and tanh x is 1 - 2 / (e^2x + 1).
+            for r in 0..2 * h { gates[r] = -(inputs[i + r] + recurrent[j + r]).to_f64() }
+            exp_all(mut gates)
+            for r in 0..h {
+                let reset = 1.0 / (1.0 + gates[r].to_f32())
+                twice[r] = (inputs[i + 2 * h + r] + reset * recurrent[j + 2 * h + r]).to_f64() * 2.0
+            }
+            exp_all(mut twice)
+            for r in 0..h {
+                let update = 1.0 / (1.0 + gates[h + r].to_f32())
+                let candidate = (1.0 - 2.0 / (twice[r] + 1.0)).to_f32()
+                let state = (1.0 - update) * candidate + update * states[b * h + r]
+                states[b * h + r] = state
+                out[t * 2 * h + column + r] = state
+            }
+        }
+    }
+}
+
+/// The CMUdict phonemes of `word`, which has only letters the model knows.
+pub fn Guesser.predict(g: Guesser, word: [u8]) -> Vec<u8> {
+    let words: Vec<Vec<u8>> = [word.to_vec()]
+    let all = g.predict_all(words)
+    std.mem.take(mut all[0])
+}
+
+/// The CMUdict phonemes of each of `words`, which have only letters the model knows and stand longest
+/// first. Each comes out as it would alone; a handful together take far less time than one by one.
+pub fn Guesser.predict_all(g: Guesser, words: [Vec<u8>]) -> Vec<Vec<u8>> {
+    let found: Vec<Vec<u8>> = [[] for _ in 0..words.len()]
+    if words.len() == 0 || words[0].len() == 0 { return found }
+    let h = g.wide
+    let lengths: Vec<u64> = [word.len() * g.slots for word in words]
+    let starts: Vec<u64> = []
+    let steps: u64 = 0
+    for length in lengths {
+        starts.push(steps)
+        steps += length
+    }
+    let x = Vec.filled<f32>(steps * g.width, 0.0)
+    for b in 0..words.len() {
+        for i in 0..words[b].len() {
+            let row = g.embed + g.letters[words[b][i].to_u64()].to_u64() * g.width
+            for s in 0..g.slots {
+                let to = (starts[b] + i * g.slots + s) * g.width
+                for c in 0..g.width { x[to + c] = g.weights[row + c] + g.weights[g.slot + s * g.width + c] }
+            }
+        }
+    }
+    let input = g.width
+    for layer in 0..2u64 {
+        let y = Vec.filled<f32>(steps * 2 * h, 0.0)
+        g.gru(g.layers[layer * 2], x, lengths, starts, input, false, mut y, 0)
+        g.gru(g.layers[layer * 2 + 1], x, lengths, starts, input, true, mut y, h)
+        x = move y
+        input = 2 * h
+    }
+    let labels = g.symbols.len() + 1
+    let scores = Vec.filled<f32>(steps * labels, 0.0)
+    rows_times(g.weights, g.out, labels, x, 2 * h, g.out_bias, mut scores)
+    for b in 0..words.len() {
+        let previous: u64 = 0
+        for t in starts[b]..starts[b] + lengths[b] {
+            let best: u64 = 0
+            for label in 1..labels { if scores[t * labels + label] > scores[t * labels + best] { best = label } }
+            if best != previous && best != 0 { found[b].push(g.symbols[best - 1]) }
+            previous = best
+        }
+    }
+    move found
+}

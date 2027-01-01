@@ -1,0 +1,50 @@
+/// Matrix products on the processor's matrix unit: this one in 16-bit numbers, and Apple's in 32.
+namespace voca
+
+/// Rows that `times16` works on at once: the matrix unit's width in 16-bit numbers.
+pub const BLOCK: u64 = 32
+
+/// The kernel in `matrix.c`.
+pub shareable extern service Matrix {
+    /// Whether this processor works in 16-bit numbers itself. Where it does not, the text is worked out in 32
+    /// bits, which is then the faster way; the frames' products still take 16-bit numbers in and out.
+    fn narrow() -> u64 = "voca_narrow"
+    /// The 32-bit product where there is no Accelerate, with the weights also as `Linear.packed` has them.
+    fn mul32(rows: u64, n: u64, k: u64, @ptr a: [f32], a_step: u64, @ptr w: [f32], @ptr packed: [f32], @ptr bias: [f32], @ptr mut out: [f32], out_step: u64) = "voca_mul32"
+    fn mul16(@ptr a: [f16], a_step: u64, k: u64, taps: u64, @ptr w: [f16], w_step: u64, @ptr bias: Option<[f16]>, n: u64, @ptr mut out: [f16], out_step: u64, turned: u64, blocks: u64) = "voca_mul16"
+}
+
+/// Apple's 32-bit product, which is exact but three times slower.
+pub shareable extern service Blas {
+    fn sgemm(order: i32, turn_a: i32, turn_b: i32, m: i32, n: i32, k: i32, alpha: f32, @ptr a: [f32], lda: i32, @ptr b: [f32], ldb: i32, beta: f32, @ptr mut c: [f32], ldc: i32) = "cblas_sgemm"
+    fn set_threading(mode: u32) -> i32 = "BLASSetThreading"
+}
+
+/// Whether `out` holds one line for each result, or one row for each row.
+@derive(Copy, Eq) pub enum Lay { Lines, Rows }
+
+/// `out = a * w + bias` in 16-bit numbers for `blocks` blocks of `BLOCK` rows and `n` results.
+///
+/// `a` is turned: line `i`, `a_step` after the one before, holds input `i` of every row. `w` has a row for each
+/// input, `w_step` apart, with that input's weight for each result. With `taps` over 1 it is a convolution: each
+/// row also sees the `taps - 1` rows after it, and `w` has `taps * k` rows. `out` is lines `out_step` apart, or
+/// rows. The weights are read 64 at a time, so `n` rounded up to 64 must be there.
+fn times16(blocks: u64, k: u64, taps: u64, n: u64, a: [f16], a_step: u64, w: [f16], w_step: u64, bias: Option<[f16]>, mut out: [f16], out_step: u64, lay: Lay) needs { Matrix } {
+    let wide = (n + 63) / 64 * 64
+    assert a.len() >= (k - 1) * a_step + taps - 1 + blocks * BLOCK && w.len() >= (taps * k - 1) * w_step + wide
+    if bias is .Some(b) { assert b.len() >= wide }
+    assert out.len() >= if lay == .Lines { (n - 1) * out_step + blocks * BLOCK } else { (blocks * BLOCK - 1) * out_step + n }
+    Matrix.mul16(a, a_step, k, taps, w, w_step, bias, n, mut out, out_step, if lay == .Lines { 1 } else { 0 }, blocks)
+}
+
+/// `out = a * by.w + by.b` in 32-bit numbers, for `rows` rows of `by.k` inputs and `by.n` results, all in rows.
+fn times(rows: u64, by: Linear, a: [f32], a_step: u64, mut out: [f32], out_step: u64) needs { Blas, Matrix } {
+    let (n, k) = (by.n, by.k)
+    assert a.len() >= (rows - 1) * a_step + k && by.w.len() >= k * n && out.len() >= (rows - 1) * out_step + n && by.b.len() >= n
+    if by.packed.len() > 0 {
+        Matrix.mul32(rows, n, k, a, a_step, by.w, by.packed, by.b, mut out, out_step)
+        return
+    }
+    for r in 0..rows { copy(by.b[0..n], mut out[r * out_step..]) }
+    Blas.sgemm(101, 111, 111, rows.to_i32(), n.to_i32(), k.to_i32(), 1.0, a, a_step.to_i32(), by.w, n.to_i32(), 1.0, mut out, out_step.to_i32())
+}

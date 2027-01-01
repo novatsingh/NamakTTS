@@ -1,0 +1,46 @@
+// NamakTTS 0.2. Same polynomials and fused operations as the Atlas exp8/turn8
+// functions, with a masked tail for the final four spectrum components.
+#define V(a) _mm512_set1_ps(a##f)
+#define M(a,b) _mm512_mul_ps(a,b)
+#define F(a,b,c) _mm512_fmadd_ps(a,b,c)
+__attribute__((target("avx512f,fma"),noinline))
+static void namak_roots(int n,float share,const float *re,const float *im,float *sz,float *cosine,float *sine){
+    const __m512 magic=V(12582912.0);
+    for(int i=0;i<n;i+=16){
+        __mmask16 mask=(n-i>=16)?65535u:((1u<<(n-i))-1);
+        __m512 x=_mm512_max_ps(M(_mm512_maskz_loadu_ps(mask,re+i),_mm512_set1_ps(share)),V(-87.0));
+        __m512 y=M(_mm512_maskz_loadu_ps(mask,im+i),_mm512_set1_ps(share));
+        __m512 u=F(x,V(1.442695),magic);
+        __m512 v=F(y,V(0.63661977),magic);
+        __m512 a=_mm512_sub_ps(u,magic),b=_mm512_sub_ps(v,magic);
+        __m512 r=F(a,V(-1.4286068e-6),F(a,V(-0.693145751953125),x));
+        __m512 h=F(b,V(4.371139e-8),F(b,V(-1.5707964),y));
+        __m512 s=M(h,h);
+        __m512 e=F(V(0.0013888889),r,V(0.0083333333));
+        e=F(e,r,V(0.041666667));e=F(e,r,V(0.1666666));
+        e=F(e,r,V(0.5));e=F(e,r,V(1.0));e=F(e,r,V(1.0));
+        __m512i bits=_mm512_add_epi32(_mm512_slli_epi32(_mm512_castps_si512(u),23),_mm512_set1_epi32(0x3f800000));
+        _mm512_mask_storeu_ps(sz+i,mask,M(e,_mm512_castsi512_ps(bits)));
+        __m512 p=F(V(2.7557319e-6),s,V(-1.9841270e-4));
+        p=F(p,s,V(0.0083333333));p=F(p,s,V(-0.16666667));
+        __m512 sn=F(M(p,s),h,h);
+        __m512 q=F(V(2.4801587e-5),s,V(-0.0013888889));
+        q=F(q,s,V(0.041666667));q=F(q,s,V(-0.5));
+        __m512 cs=F(q,s,V(1.0));
+        __m512i t=_mm512_castps_si512(v),one=_mm512_set1_epi32(1),two=_mm512_set1_epi32(2);
+        __mmask16 odd=_mm512_test_epi32_mask(t,one);
+        __m512i cr=_mm512_castps_si512(_mm512_mask_blend_ps(odd,cs,sn)),sr=_mm512_castps_si512(_mm512_mask_blend_ps(odd,sn,cs));
+        __m512i csign=_mm512_slli_epi32(_mm512_and_si512(_mm512_add_epi32(t,one),two),30);
+        __m512i ssign=_mm512_slli_epi32(_mm512_and_si512(t,two),30);
+        _mm512_mask_storeu_ps(cosine+i,mask,_mm512_castsi512_ps(_mm512_xor_si512(cr,csign)));
+        _mm512_mask_storeu_ps(sine+i,mask,_mm512_castsi512_ps(_mm512_xor_si512(sr,ssign)));
+    }
+}
+#undef V
+#undef M
+#undef F
+uint64_t namaktts_root(uint64_t n,float share,const float *re,const float *im,float *sizes,float *c,float *s){
+    if(!namak_width())return 0;
+    namak_roots(n,share,re,im,sizes,c,s);
+    return 1;
+}

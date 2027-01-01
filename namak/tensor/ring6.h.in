@@ -1,0 +1,53 @@
+// Combine the voiced 512-sample window, the two root filters and overlap-add.
+// First 3 windows keep the upstream edge compensation. Other targets fall back.
+#pragma clang fp contract(off)
+WIDE static void ring6(const Plan*fw,const Plan*iv,float level,const float *x,
+    const float *fe,const float *fo,const float*be,const float*bo,
+    const float *az,const float *ac,const float *as,const float *bz,
+    const float *bc,const float *bs,const float *nz,const float *nc,const float *ns,const float *hiss,float loud,float *out){
+    _Alignas(64) float even[256],odd[256],re[256],im[256];
+    const __m512i ia=_mm512_setr_epi32(0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30);
+    const __m512i ib=_mm512_add_epi32(ia,_mm512_set1_epi32(1));
+    for(int i=0;i<256;i+=16){
+        __m512 a=_mm512_loadu_ps(x+i*2),b=_mm512_loadu_ps(x+i*2+16);
+        _mm512_store_ps(even+i,_mm512_permutex2var_ps(a,ia,b)*_mm512_loadu_ps(fe+i));
+        _mm512_store_ps(odd+i,_mm512_permutex2var_ps(a,ib,b)*_mm512_loadu_ps(fo+i));
+    }
+    namak_real(fw,even,odd,re,im);
+    float top=im[0];im[0]=0.f;
+    for(int i=0;i<256;i+=16){
+        __m512 power=_mm512_loadu_ps(az+i)*_mm512_loadu_ps(bz+i)*_mm512_set1_ps(level);
+        power=_mm512_min_ps(_mm512_max_ps(power,_mm512_set1_ps(8.315287e-7f)),_mm512_set1_ps(403.4288f));
+        __m512 a=_mm512_loadu_ps(ac+i),b=_mm512_loadu_ps(as+i),c=_mm512_loadu_ps(bc+i),d=_mm512_loadu_ps(bs+i);
+        __m512 gr=power*(a*c-b*d),gi=power*_mm512_fmadd_ps(a,d,b*c);
+        __m512 r=_mm512_load_ps(re+i),s=_mm512_load_ps(im+i);
+        _mm512_store_ps(re+i,r*gr-s*gi);
+        _mm512_store_ps(im+i,r*gi+s*gr);
+    }
+    float power=fminf(fmaxf(az[256]*bz[256]*level,8.315287e-7f),403.4288f);
+    im[0]=top*(power*(ac[256]*bc[256]-as[256]*bs[256]));
+    // Noise and periodic components share one synthesis window and inverse FFT.
+    // The Nyquist value lives in the imaginary DC lane for the real transform.
+    if(hiss){
+        float hi=im[0];im[0]=0.f;
+        for(int i=0;i<256;i+=16){
+            __m512 g=_mm512_loadu_ps(nz+i)*_mm512_set1_ps(loud);
+            g=_mm512_min_ps(_mm512_max_ps(g,_mm512_set1_ps(8.315287e-7f)),_mm512_set1_ps(403.4288f));
+            __m512 gr=g*_mm512_loadu_ps(nc+i),gi=g*_mm512_loadu_ps(ns+i);
+            __m512 a=_mm512_loadu_ps(hiss+i),b=_mm512_loadu_ps(hiss+260+i);
+            _mm512_store_ps(re+i,_mm512_load_ps(re+i)+(a*gr-b*gi));
+            _mm512_store_ps(im+i,_mm512_load_ps(im+i)+(a*gi+b*gr));
+        }
+        float gl=fminf(fmaxf(nz[256]*loud,8.315287e-7f),403.4288f);
+        im[0]=hi+hiss[256]*(gl*nc[256]);
+    }
+    namak_real(iv,re,im,even,odd);
+    join3(even,odd,be,bo,out,256);
+}
+uint64_t namaktts_ring6(const Plan*fw,const Plan*iv,float level,const float *x,
+    const float *fe,const float *fo,const float*be,const float*bo,
+    const float *az,const float *ac,const float *as,const float *bz,
+    const float *bc,const float *bs,const float *nz,const float *nc,const float *ns,const float *hiss,float loud,float *out){
+    if(!namaktts_wide()||fw->m!=256||iv->m!=256)return 0;
+    ring6(fw,iv,level,x,fe,fo,be,bo,az,ac,as,bz,bc,bs,nz,nc,ns,loud<0?NULL:hiss,loud,out);return 1;
+}

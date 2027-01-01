@@ -1,0 +1,131 @@
+/// Token states and durations to what the sound is made from: each frame's pitch and filters.
+namespace voca
+
+/// The longest sentence the model takes, in frames of 256 samples.
+pub const MOST_FRAMES: u64 = 6000
+
+/// Working space for one task's frames, and the results of `Frames.run`.
+pub struct Frames {
+    space: Space
+    /// Lines of each frame's pitch as `ln(f0 / 200 Hz)`, voicing score and energy.
+    prosody: Vec<f32>
+    /// What the acoustic stack is told of them: lines of the three, kept within the range it was trained on.
+    told: Vec<f32>
+    /// The token each frame belongs to.
+    owner: Vec<u32>
+    /// The acoustic stack's result, in rows.
+    acoustic: Vec<f32>
+    /// Each frame's harmonic filter, `HARMONIC` numbers, and noise filter, `HISS` numbers.
+    harmonic: Vec<f32>, noise: Vec<f32>
+    /// For a student: what each token gives to a first frame and then to a second, in rows, and every frame's
+    /// numbers as the model gives them.
+    given: Vec<f32>, both: Vec<f32>
+    /// For a student worked out in two goes: how many pairs the first go reached, or 0 when there is nothing to
+    /// carry on from, and the six rows each step needs from the first go.
+    reached: u64, kept: Vec<f32>
+}
+
+pub fn Frames.new(m: Model, exact: bool) -> Frames {
+    let c = m.size.c
+    if m.student is .Some(by) {
+        // Its rows are pairs of frames, with no attention, and its feed-forward part has its own width.
+        let space = Space.new(Size { c, heads: m.size.heads, wide: by.ff, predictor: m.size.predictor }, MOST_FRAMES / 2, 0, exact)
+        return Frames {
+            space, prosody: zeros(MOST_FRAMES), told: zeros(3 * MOST_FRAMES + 4), owner: Vec.filled<u32>(MOST_FRAMES, 0), acoustic: zeros(MOST_FRAMES * c),
+            harmonic: zeros(MOST_FRAMES * HARMONIC), noise: zeros(MOST_FRAMES * HISS),
+            given: zeros(2 * MOST_TOKENS * c), both: zeros((MOST_FRAMES + 1) * (HARMONIC + HISS + 1)),
+            reached: 0, kept: zeros(6 * c * by.steps.len()),
+        }
+    }
+    let space = Space.new(m.size, MOST_FRAMES, REACH, exact)
+    let line = space.line
+    Frames {
+        space, prosody: zeros(3 * line), told: zeros(3 * line), owner: Vec.filled<u32>(MOST_FRAMES, 0), acoustic: zeros(MOST_FRAMES * c),
+        harmonic: zeros(MOST_FRAMES * HARMONIC), noise: zeros(MOST_FRAMES * HISS), given: [], both: [],
+        reached: 0, kept: [],
+    }
+}
+
+/// Adds to each line of `to` the line `xs` times its weight, for `n` rows.
+fn spread(xs: [f32], w: [f32], n: u64, mut to: [f32], line: u64) {
+    for ch in 0..w.len() {
+        let k = all(w[ch])
+        for g in 0..(n + 3) / 4 { mla(lanes(xs, g * 4), k, lanes(to, ch * line + g * 4)).store_slice(mut to, ch * line + g * 4) }
+    }
+}
+
+/// Repeats each token's state for its duration and adds where each frame lies within its token, for the first
+/// `most` frames. Returns the number of frames.
+fn Frames.expand(mut f: Frames, m: Model, encoded: [f32], durations: [u32], voice: u64, most: u64) -> u64 {
+    let c = m.size.c
+    let line = f.space.line
+    let n: u64 = 0
+    for i in 0..durations.len() {
+        let d = durations[i].to_u64()
+        let some = std.num.min(d, most - n)
+        assert n + some <= MOST_FRAMES
+        for o in 0..some {
+            f.owner[n + o] = i.to_u32()
+            // How far through its token the frame is, how far from its end, and how long the token is.
+            let along = (o.to_f32() + 0.5) / d.to_f32()
+            f.told[n + o] = along
+            f.told[line + n + o] = 1.0 - along
+            f.told[2 * line + n + o] = d.to_f64().log1p().to_f32() / 4.0
+        }
+        n += some
+    }
+    for ch in 0..c {
+        let same = m.frame_voices[voice * c + ch] + m.position.b[ch]
+        for r in 0..n { f.space.x[ch * line + r] = encoded[f.owner[r].to_u64() * c + ch] + same }
+    }
+    for j in 0..3 { spread(f.told[j * line..], m.position.w[j * c..(j + 1) * c], n, mut f.space.x, line) }
+    n
+}
+
+/// Works out the rest of a sentence whose first frames `run` has just worked out. A student in 32-bit numbers
+/// carries on from where that stopped. Otherwise it is all worked out again.
+pub fn Frames.rest(mut f: Frames, m: Model, encoded: [f32], durations: [u32], vowel: [u32], voice: u64) -> u64 needs { Blas, Matrix } {
+    if f.reached == 0 { return f.run(m, encoded, durations, vowel, voice, std.u64.MAX) }
+    let .Some(by) = m.student else { return 0 }
+    // Again for every token: `open` may have had only the first ones.
+    let n = f.lay(m.size.c, by, encoded, durations)
+    f.carry(m.size.c, by, n)
+    n
+}
+
+/// A student's `run` from a sentence's first tokens only, which must be enough for the first `most` frames.
+/// `rest` then takes all of them.
+pub fn Frames.open(mut f: Frames, m: Model, encoded: [f32], durations: [u32], most: u64) needs { Blas, Matrix } {
+    if m.student is .Some(by) { let _ = f.pairs(m.size.c, by, encoded, durations, most, false) }
+}
+
+/// Works out the first `most` frames of a sentence from its tokens' states and durations, as if the sentence
+/// ended there: a frame is only right if some hundred frames follow it, or the sentence's end. `vowel` marks the
+/// tokens whose frames are always voiced. Returns the number of frames. A student's first `most` frames are
+/// right whatever follows, as each only depends on the few around it, and it returns the whole sentence's count.
+pub fn Frames.run(mut f: Frames, m: Model, encoded: [f32], durations: [u32], vowel: [u32], voice: u64, most: u64) -> u64 needs { Blas, Matrix } {
+    let c = m.size.c
+    if m.student is .Some(by) { return f.pairs(c, by, encoded, durations, most, true) }
+    let line = f.space.line
+    let n = f.expand(m, encoded, durations, voice, most)
+    f.space.stack(m.prosody, n, REACH)
+    head(f.space.out, line, n, m.prosody_head, mut f.prosody)
+    for r in 0..n {
+        // The original's pitch tracker missed creaky vowels, so its voicing drops some. A vowel is voiced.
+        if vowel[f.owner[r].to_u64()] == 1 { f.prosody[line + r] = std.num.max(f.prosody[line + r], 2.0) }
+        f.told[r] = std.num.clamp(f.prosody[r], -2.0, 1.5)
+        f.told[line + r] = if f.prosody[line + r] > 0.0 { 1.0 } else { 0.0 }
+        f.told[2 * line + r] = std.num.clamp(f.prosody[2 * line + r], -4.5, 3.0)
+    }
+    for ch in 0..c {
+        let bias = all(m.prosody_projection.b[ch])
+        for g in 0..(n + 3) / 4 { (lanes(f.space.out, ch * line + g * 4) + bias).store_slice(mut f.space.x, ch * line + g * 4) }
+    }
+    for j in 0..3 { spread(f.told[j * line..], m.prosody_projection.w[j * c..(j + 1) * c], n, mut f.space.x, line) }
+    f.space.stack(m.acoustic, n, REACH)
+    // The filters are fine-grained, so they are worked out in 32 bits.
+    to_rows(f.space.out, line, c, n, mut f.acoustic)
+    times(n, m.harmonic, f.acoustic, c, mut f.harmonic, m.harmonic.n)
+    times(n, m.noise, f.acoustic, c, mut f.noise, m.noise.n)
+    n
+}

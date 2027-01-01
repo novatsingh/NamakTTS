@@ -1,0 +1,63 @@
+// NamakTTS 0.6 oscillator. Build long 16-sample double-precision ramps.
+// Pitch still advances through every 24 kHz sample, including soft attacks.
+WIDE static inline void phase3(__m512 t,__m512*c,__m512*s){
+#define K(x) _mm512_set1_ps(x)
+#define FM(a,b,c) _mm512_fmadd_ps(a,b,c)
+    __m512 x=t*K(3.14159265f),z=x*x;
+    __m512 a=FM(K(-2.5052108e-8f),z,K(2.7557319e-6f));
+    a=FM(a,z,K(-1.9841270e-4f));a=FM(a,z,K(0.0083333333f));a=FM(a,z,K(-0.16666667f));
+    *s=FM(a*z,x,x);
+    __m512 b=FM(K(2.0876757e-9f),z,K(-2.7557319e-7f));
+    b=FM(b,z,K(2.4801587e-5f));b=FM(b,z,K(-0.0013888889f));b=FM(b,z,K(0.041666667f));b=FM(b,z,K(-0.5f));
+    *c=FM(b,z,K(1.f));
+}
+WIDE static double source3(double pitch,double glide,double phase,float*out){
+    _Alignas(64) float near[256],pitches[256];
+    // Two eight-wide blocks share their local geometric series.
+    _Alignas(64) double powers[8],sums[8];
+    double v0=1.,total=0.;
+    for(int k=0;k<8;k++){
+        powers[k]=v0;total+=v0*(1./24000.);sums[k]=total;v0*=glide;
+    }
+    __m512d ps=_mm512_load_pd(powers),ds=_mm512_load_pd(sums);
+    __m512d ps1=ps*_mm512_set1_pd(v0),ds1=ds*_mm512_set1_pd(v0)+_mm512_set1_pd(total);
+    double full=total+total*v0,ratio=v0*v0;
+    if(pitch<0.){
+        pitch=-pitch;
+        for(int i=0;i<16;i++){phase+=pitch*full; pitch*=ratio;}
+        memset(out,0,256*sizeof(float));
+        return phase-floor(phase);
+    }
+    for(int i=0;i<256;i+=16){
+        __m512d g=_mm512_set1_pd(pitch),base=_mm512_set1_pd(phase);
+        __m512d r=base+g*ds,q=base+g*ds1;
+        _mm256_store_ps(near+i,_mm512_cvtpd_ps(r-_mm512_floor_pd(r+_mm512_set1_pd(.5))));
+        _mm256_store_ps(near+i+8,_mm512_cvtpd_ps(q-_mm512_floor_pd(q+_mm512_set1_pd(.5))));
+        _mm256_store_ps(pitches+i,_mm512_cvtpd_ps(g*ps));
+        _mm256_store_ps(pitches+i+8,_mm512_cvtpd_ps(g*ps1));
+        phase+=pitch*full; pitch*=ratio;
+    }
+    for(int i=0;i<256;i+=16){
+        __m512 p=_mm512_load_ps(pitches+i),v=_mm512_load_ps(near+i);
+        __m512 ip=_mm512_rcp14_ps(p);
+        __m512 h=K(11280.f)*FM(ip,_mm512_fnmadd_ps(ip,p,K(1.f)),ip),whole=_mm512_cvtepi32_ps(_mm512_cvttps_epi32(h));
+        __m512 t=(whole+K(1.f))*v;
+        __m512 next=t-((t+K(12582912.f))-K(12582912.f));
+        __m512 a,b,c,d;
+        phase3(v,&a,&b);phase3(next,&c,&d);
+        __m512 co=c*c-d*d,si=K(2.f)*c*d,den=K(2.f)*b;
+        __mmask16 regular=_mm512_cmp_ps_mask(_mm512_abs_ps(den),K(1.e-7f),_CMP_GE_OQ);
+        __m512 z=_mm512_mask_blend_ps(regular,K(1.f),den);
+        __m512 inv=_mm512_rcp14_ps(z);
+        __m512 raw=(si*a-co*b)*FM(inv,_mm512_fnmadd_ps(inv,z,K(1.f)),inv)-K(0.5f);
+        __m512 core=_mm512_mask_blend_ps(regular,whole,raw);
+        _mm512_storeu_ps(out+i,FM(h-whole,co,core)*_mm512_sqrt_ps(p*K(2.f/11280.f)));
+    }
+    return phase-floor(phase);
+}
+double namaktts_source3(double pitch,double glide,double phase,float*out){
+    if(!namaktts_wide())return -1.;
+    return source3(pitch,glide,phase,out);
+}
+#undef K
+#undef FM

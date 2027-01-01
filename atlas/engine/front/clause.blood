@@ -1,0 +1,354 @@
+/// Words -> phones, clause by clause (the words between two punctuation marks), and the ids the voice
+/// takes. Where a word's pronunciation comes from, in order:
+///   1. a pronunciation written in the text
+///   2. letters to name
+///   3. a taught name of several words, a group of function words said as one
+///   4. the prefix of "re-run", "inter-city"
+///   5. a homograph, read by its neighbours
+///   6. a function word
+///   7. the single word (`words.blood`)
+/// Then the sentence rules: function words lose their stress, or keep half of it, unless they close the
+/// clause; "the" and "to" before a vowel; linking r ("for all"); the flap that ends "it" and "at" before a vowel.
+namespace front
+
+/// One spoken unit of a clause: a word, or a group of words said as one.
+@derive(Copy) struct Spoken {
+    /// In `Scratch.phones`.
+    phones: Run
+    /// How it takes sentence stress.
+    kind: u8
+    /// No word boundary before it.
+    attach: bool
+    /// Its first and its last word, in `Work.letters`; `single` when it is one word.
+    first: Run
+    last: Run
+    single: bool
+    /// Where the form that closes a clause is: 0 nowhere, 1 in the function words, 2 in the phrases; and its row.
+    final_in: u8
+    final_row: u32
+}
+
+/// One task's scratch space for reading a text.
+pub struct Scratch {
+    w: Work
+    found: Found
+    written: Written
+    written_ready: bool
+    units: Vec<Spoken>
+    phones: Vec<u8>
+    key: Vec<u8>
+}
+
+pub fn Scratch.new() -> Scratch {
+    Scratch { w: Work.new(), found: Found.new(), written: Written.new(), written_ready: false, units: [], phones: [], key: [] }
+}
+
+/// The ids, the stress of each and whether each is a vowel, for one piece of text to say in one go.
+pub struct Sentence {
+    pub ids: Vec<u8>
+    pub stress: Vec<u8>
+    pub vowel: Vec<bool>
+    /// A paragraph ends after it: a longer pause.
+    pub ends_paragraph: bool
+}
+
+fn Sentence.add(mut s: Sentence, id: u8) {
+    s.ids.push(id)
+    s.stress.push(0)
+    s.vowel.push(false)
+}
+
+fn Sentence.add_phone(mut s: Sentence, p: u8) {
+    s.ids.push(place_of(p) + ID_FIRST_PHONE)
+    s.stress.push(stress_of(p))
+    s.vowel.push(is_vowel(p))
+}
+
+/// The words `from` up to `to` of the tokens, joined by spaces, in `s.key`.
+fn Scratch.join_words(mut s: Scratch, from: u64, to: u64) {
+    s.key.clear()
+    for i in from..to {
+        if i > from { s.key.push(' ') }
+        let t = s.w.tokens[i]
+        s.key.push_bytes(s.w.letters[t.text.from..t.text.to])
+    }
+}
+
+/// How many words from `at` make a group in `table` (two or more), or 0. None of them may be spelled or
+/// have phones of its own, and none after the first may be joined to the word before.
+fn Scratch.group_size(mut s: Scratch, table: Names, longest: u64, at: u64, to: u64) -> u64 {
+    let size = std.num.min(longest, to - at)
+    while size > 1 {
+        let plain = true
+        for i in at..at + size {
+            let t = s.w.tokens[i]
+            if t.given || t.spell || (i > at && t.attach) { plain = false }
+        }
+        if plain {
+            s.join_words(at, at + size)
+            if table.has(s.key) { return size }
+        }
+        size -= 1
+    }
+    0
+}
+
+fn Scratch.unit(mut s: Scratch, from: u64, token: Token, kind: u8, attach: bool) {
+    s.units.push(Spoken {
+        phones: Run { from, to: s.phones.len() }, kind, attach, first: token.text, last: token.text, single: true, final_in: 0, final_row: 0,
+    })
+}
+
+/// The text as the homograph rules see it: each token as written; a word given only as phones stands as "x".
+fn Scratch.write(mut s: Scratch) {
+    s.written.clear()
+    for t in s.w.tokens {
+        if t.mark != 0 {
+            s.written.text.push(t.mark)
+        } else if t.raw.len() > 0 {
+            for i in t.raw.from..t.raw.to { s.written.text.push(s.w.raws[i]) }
+        } else if t.text.len() > 0 {
+            for i in t.text.from..t.text.to { s.written.text.push(s.w.letters[i].to_u32()) }
+        } else {
+            s.written.text.push('x')
+        }
+        s.written.ends.push(s.written.text.len().to_u32())
+    }
+    s.written_ready = true
+}
+
+/// The units of the clause that is tokens `from` up to `to`, all of them words.
+fn units(d: Data, mut s: Scratch, common: std.sync.Mutex<Found>, from: u64, to: u64) {
+    s.units.clear()
+    s.phones.clear()
+    let index = from
+    while index < to {
+        let token = s.w.tokens[index]
+        let start = s.phones.len()
+        if token.given {
+            s.phones.push_bytes(s.w.given[token.phones.from..token.phones.to])
+            s.unit(start, token, KIND_P, token.attach)
+            index += 1
+            continue
+        }
+        if token.spell {
+            s.phones.push_bytes(d.spell(s.w.letters[token.text.from..token.text.to]))
+            s.unit(start, token, KIND_P, token.attach)
+            index += 1
+            continue
+        }
+        if d.name_starts.has(s.w.letters[token.text.from..token.text.to]) {
+            let size = s.group_size(d.names, d.name_length, index, to)
+            if size > 0 {                                             // a taught name: every word as written in the table
+                let row = d.names.find(s.key).to_u64()
+                for i in 0..size {
+                    let start = s.phones.len()
+                    s.phones.push_bytes(d.name_rows[row][i])
+                    s.unit(start, s.w.tokens[index + i], KIND_P, token.attach && i == 0)
+                }
+                index += size
+                continue
+            }
+        }
+        if d.phrase_starts.has(s.w.letters[token.text.from..token.text.to]) {
+            let size = s.group_size(d.phrases, d.phrase_length, index, to)
+            if size > 0 {
+                let row = d.phrases.find(s.key)
+                let entry = d.phrase_rows[row.to_u64()]
+                if entry.forms.len() == 1 {
+                    s.phones.push_bytes(entry.forms[0])
+                    s.units.push(Spoken {
+                        phones: Run { from: start, to: s.phones.len() }, kind: entry.kind, attach: token.attach, first: token.text,
+                        last: s.w.tokens[index + size - 1].text, single: false, final_in: if entry.has_last { 2 } else { 0 }, final_row: row,
+                    })
+                } else {                                              // the boundaries stay, only the stress is fixed
+                    for i in 0..size {
+                        let start = s.phones.len()
+                        s.phones.push_bytes(entry.forms[i])
+                        s.unit(start, s.w.tokens[index + i], entry.kind, token.attach && i == 0)
+                    }
+                }
+                index += size
+                continue
+            }
+        }
+        let text = s.w.letters[token.text.from..token.text.to]
+        let joined_next = index + 1 < to && s.w.tokens[index + 1].attach && !s.w.tokens[index + 1].given && !s.w.tokens[index + 1].spell
+        if joined_next && is(text, "re") {
+            // "re-run", "inter-city": the prefix, not the note "re" or the verb "inter".
+            s.phones.push(R)
+            s.phones.push(phone(IY, 2))
+            s.unit(start, token, KIND_AS_GIVEN, token.attach)
+        } else if joined_next && is(text, "inter") {
+            s.phones.push(phone(IH, 2))
+            s.phones.push(N)
+            s.phones.push(T)
+            s.phones.push(ER_WEAK)
+            s.unit(start, token, KIND_AS_GIVEN, token.attach)
+        } else if d.homographs.covers(text) && !d.exceptions.has(text) {
+            if !s.written_ready { s.write() }
+            let word: Vec<u8> = s.w.letters[token.text.from..token.text.to].to_vec()
+            let said: Vec<u8> = []
+            if d.homographs.pronounce(d.chars, word, s.written, index, token.attach, mut said) { said = plural(said) }
+            s.phones.push_bytes(said)
+            s.unit(start, token, KIND_AS_GIVEN, token.attach)
+        } else if d.functions.find(text) != NONE {
+            let row = d.functions.find(text)
+            let entry = d.function_rows[row.to_u64()]
+            s.phones.push_bytes(entry.forms[0])
+            s.units.push(Spoken {
+                phones: Run { from: start, to: s.phones.len() }, kind: entry.kind, attach: token.attach, first: token.text, last: token.text,
+                single: true, final_in: if entry.has_last { 1 } else { 0 }, final_row: row,
+            })
+        } else {
+            let word: Vec<u8> = s.w.letters[token.text.from..token.text.to].to_vec()
+            s.phones.push_bytes(d.shared_word(word, mut s.found, common))
+            s.unit(start, token, KIND_AS_GIVEN, token.attach)
+        }
+        index += 1
+    }
+}
+
+fn unstress(mut phones: Vec<u8>, run: Run) {
+    for i in run.from..run.to { phones[i] = with_stress(phones[i], 0) }
+}
+
+/// Gives the unit a main stress: its closing form if it has one, else on its marked vowel or its first.
+fn promote_unit(d: Data, mut s: Scratch, index: u64) {
+    let unit = s.units[index]
+    if unit.final_in == 0 {
+        let lesser: u64 = MISS
+        let first: u64 = MISS
+        for i in unit.phones.from..unit.phones.to {
+            if stress_of(s.phones[i]) == 1 { return }
+            if stress_of(s.phones[i]) == 2 { lesser = i }
+            if first == MISS && is_vowel(s.phones[i]) { first = i }
+        }
+        let target = if lesser != MISS { lesser } else { first }
+        if target != MISS { s.phones[target] = with_stress(s.phones[target], 1) }
+        return
+    }
+    let from = s.phones.len()
+    if unit.final_in == 1 { s.phones.push_bytes(d.function_rows[unit.final_row.to_u64()].last) } else { s.phones.push_bytes(d.phrase_rows[unit.final_row.to_u64()].last) }
+    s.units[index].phones = Run { from, to: s.phones.len() }
+}
+
+/// Settles the stress of every unit of the clause, from the last to the first.
+fn stress_clause(d: Data, mut s: Scratch) {
+    let n = s.units.len()
+    let primary_follows = false
+    let index = n
+    while index > 0 {
+        index -= 1
+        let kind = s.units[index].kind
+        let last = index == n - 1
+        if kind == KIND_U {
+            unstress(mut s.phones, s.units[index].phones)
+        } else if kind == KIND_UF {
+            if last { promote_unit(d, mut s, index) } else { unstress(mut s.phones, s.units[index].phones) }
+        } else if kind == KIND_UR {
+            if primary_follows { unstress(mut s.phones, s.units[index].phones) } else { promote_unit(d, mut s, index) }
+        } else if kind == KIND_S {
+            if !primary_follows { promote_unit(d, mut s, index) }
+        } else if kind == KIND_SI {
+            if !primary_follows { promote_unit(d, mut s, index) } else if index != 0 { unstress(mut s.phones, s.units[index].phones) }
+        } else if kind == KIND_PF {
+            if last { promote_unit(d, mut s, index) }
+        }
+        let run = s.units[index].phones
+        for i in run.from..run.to { if stress_of(s.phones[i]) == 1 { primary_follows = true } }
+    }
+    // A clause is never without any stress.
+    for unit in s.units { for i in unit.phones.from..unit.phones.to { if stress_of(s.phones[i]) != 0 { return } } }
+    let index = n
+    while index > 0 {
+        index -= 1
+        let run = s.units[index].phones
+        let voiced = false
+        for i in run.from..run.to { if is_vowel(s.phones[i]) { voiced = true } }
+        if voiced {
+            s.units[index].final_in = 0
+            promote_unit(d, mut s, index)
+            return
+        }
+    }
+}
+
+/// The vowel left when a vowel with r gives its r to the next word, or `NONE`.
+fn without_r(place: u8) -> u8 {
+    if place == AR { AA } else if place == OR_OPEN { AW_LONG } else if place == OR_CLOSE { O_LONG } else if place == IR { IH } else if place == AIR { EH } else if place == UR { U_SHORT } else { 255 }
+}
+
+/// Adds the clause to `out`: each unit's phones, with a word boundary before every unit that is not joined
+/// to the one before, and the end of each word fitted to the beginning of the next.
+fn say_clause(d: Data, s: Scratch, mut out: Sentence) {
+    let n = s.units.len()
+    let open = false
+    for index in 0..n {
+        let unit = s.units[index]
+        if !(unit.attach && index > 0) { open = false }
+        let run = unit.phones
+        if run.len() == 0 { continue }
+        if !open {
+            if out.ids[out.ids.len() - 1] >= ID_FIRST_PHONE { out.add(ID_SPACE) }
+            open = true
+        }
+        for i in run.from..run.to - 1 { out.add_phone(s.phones[i]) }
+        let last = s.phones[run.to - 1]
+        let place = place_of(last)
+        let stress = stress_of(last)
+        let next = if index + 1 < n { s.units[index + 1] } else { unit }
+        if index + 1 == n || next.phones.len() == 0 || !is_vowel(s.phones[next.phones.from]) {
+            out.add_phone(last)
+            continue
+        }
+        let last_word = s.w.letters[unit.last.from..unit.last.to]
+        let next_word = s.w.letters[next.first.from..next.first.to]
+        if place == SCHWA && is(last_word, "the") {
+            out.add_phone(phone(IH, stress))
+        } else if place == SCHWA && is(last_word, "to") {
+            out.add_phone(phone(U_SHORT, stress))
+        } else if is(next_word, "and") || is(next_word, "or") || is(next_word, "if") {
+            out.add_phone(last)                                       // a slight break precedes these: nothing links into them
+        } else if without_r(place) != 255 {
+            out.add_phone(phone(without_r(place), stress))
+            out.add_phone(R)
+        } else if place == ER_WEAK || place == ER || place == IRE {
+            out.add_phone(last)
+            out.add_phone(R)
+        } else if place == T && unit.single && (is(last_word, "it") || is(last_word, "at")) && run.len() > 1 && is_vowel(s.phones[run.to - 2]) {
+            out.add_phone(FLAP)
+        } else {
+            out.add_phone(last)
+        }
+    }
+}
+
+/// Reads the text in `s.w.text`, a sentence or a part of one. `.None` when it has nothing to pronounce:
+/// only marks, emoji and the like.
+pub fn read(d: Data, mut s: Scratch, common: std.sync.Mutex<Found>) -> Option<Sentence> {
+    tokens(d, mut s.w)
+    s.written_ready = false
+    let out = Sentence { ids: Vec.with_capacity<u8>(128), stress: Vec.with_capacity<u8>(128), vowel: Vec.with_capacity<bool>(128), ends_paragraph: false }
+    out.add(ID_BOS)
+    let any = false
+    let n = s.w.tokens.len()
+    let from: u64 = 0
+    for place in 0..=n {
+        if place < n && s.w.tokens[place].mark == 0 { continue }
+        if place > from {
+            units(d, mut s, common, from, place)
+            stress_clause(d, mut s)
+            let before = out.ids.len()
+            say_clause(d, s, mut out)
+            if out.ids.len() > before { any = true }
+        }
+        from = place + 1
+        if place < n {
+            let id = mark_id(s.w.tokens[place].mark)
+            if out.ids[out.ids.len() - 1] != id { out.add(id) }       // "!!" is one mark
+        }
+    }
+    out.add(ID_EOS)
+    if any { .Some(out) } else { .None }
+}

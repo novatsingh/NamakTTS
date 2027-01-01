@@ -1,0 +1,410 @@
+/// Words spelled alike and said differently: "I read it yesterday" and "to read", "a live show" and "they
+/// live here". Hand-written rules come first (`homograph_rules.txt`); then a small trained scorer looks at
+/// the neighbouring words. This computes the features of `dizione/homographs.py` and adds up the weights
+/// in the same order, with the same care for rounding as Python's `sum`.
+namespace front
+
+const WINDOW: u64 = 6
+
+/// Feature weights by name.
+struct Weights { names: Names, values: Vec<f64> }
+
+struct Sense { id: Vec<u8>, role: u8, phones: Vec<u8> }
+
+const RULE_AUX: u8 = 0
+const RULE_BEFORE: u8 = 1
+const RULE_NEXT: u8 = 2
+const RULE_NEAR: u8 = 3
+const RULE_FIRST: u8 = 4
+const RULE_JOINED: u8 = 5
+
+struct Condition { kind: u8, words: Names }
+/// When all the conditions hold, sense number `sense` is meant.
+struct Rule { sense: u64, conditions: Vec<Condition> }
+
+struct Homograph {
+    senses: Vec<Sense>
+    /// A noun-or-verb word shares the weights of all such words and adds its own; another word has a bias
+    /// and weights for each sense.
+    noun_verb: bool
+    bias: Vec<f64>
+    weights: Vec<Weights>
+    rules: Vec<Rule>
+}
+
+pub struct Homographs {
+    priv words: Names
+    priv rows: Vec<Homograph>
+    /// Noun-or-verb words whose form in -s is read by the same rules.
+    priv plural_bases: Names
+    priv pooled_bias: f64
+    priv pooled: Weights
+    /// The grammatical class of common words, as a number into `class_names`.
+    priv classes: Names
+    priv class_names: Vec<str>
+}
+
+/// Reads the packed file a piece at a time.
+struct Cursor { at: u64 }
+
+fn Cursor.u32(mut c: Cursor, b: [u8]) -> u64 {
+    c.at += 4
+    std.bytes.load_u32_le(b, c.at - 4).to_u64()
+}
+fn Cursor.f64(mut c: Cursor, b: [u8]) -> f64 {
+    c.at += 8
+    std.f64.from_bits(std.bytes.load_u64_le(b, c.at - 8))
+}
+fn Cursor.text(mut c: Cursor, b: [u8]) -> Vec<u8> {
+    let size = std.bytes.load_u16_le(b, c.at).to_u64()
+    c.at += 2 + size
+    b[c.at - size..c.at].to_vec()
+}
+fn Cursor.weights(mut c: Cursor, b: [u8]) -> Weights {
+    let w = Weights { names: Names.new(), values: [] }
+    for i in 0..c.u32(b) {
+        w.names.add(c.text(b), i.to_u32())
+        w.values.push(c.f64(b))
+    }
+    move w
+}
+
+fn Homographs.load(raw: [u8]) -> Homographs {
+    let b = section(raw, SECTION_HOMOGRAPHS)
+    let c = Cursor { at: 0 }
+    let plural_bases = Names.new()
+    for _ in 0..c.u32(b) { plural_bases.add(c.text(b), 0) }
+    let pooled_bias = c.f64(b)
+    let pooled = c.weights(b)
+    let words = Names.new()
+    let found: Vec<Homograph> = []
+    for _ in 0..c.u32(b) {
+        words.add(c.text(b), found.len().to_u32())
+        let h = Homograph { senses: [], noun_verb: false, bias: [], weights: [], rules: [] }
+        for _ in 0..c.u32(b) {
+            let id = c.text(b)
+            let role = c.text(b)
+            let size = b[c.at].to_u64()
+            h.senses.push(Sense { id, role: role[0], phones: b[c.at + 1..c.at + 1 + size].to_vec() })
+            c.at += 1 + size
+        }
+        c.at += 1
+        h.noun_verb = b[c.at - 1] == 0
+        for _ in 0..if h.noun_verb { 1 } else { h.senses.len() } {
+            h.bias.push(c.f64(b))
+            h.weights.push(c.weights(b))
+        }
+        found.push(move h)
+    }
+    for row in rows(section(raw, SECTION_HOMOGRAPH_RULES)) {
+        assert row.len() == 3
+        let h = words.find(row[0]).to_u64()
+        let sense = found[h].senses.find_index({ s => std.bytes.eq(s.id, row[1]) }) ?? MISS
+        assert sense != MISS
+        let conditions: Vec<Condition> = []
+        let from: u64 = 0
+        let text: [u8] = row[2]
+        for i in 0..=text.len() {
+            if i < text.len() && text[i] != ';' { continue }
+            let part = trimmed(text[from..i])
+            from = i + 1
+            let colon: u64 = 0
+            while colon < part.len() && part[colon] != ':' { colon += 1 }
+            let name = part[..colon]
+            let kind = if is(name, "aux") { RULE_AUX } else if is(name, "before") { RULE_BEFORE } else if is(name, "next") { RULE_NEXT }
+                else if is(name, "near") { RULE_NEAR } else if is(name, "first") { RULE_FIRST } else { RULE_JOINED }
+            assert kind != RULE_JOINED || is(name, "joined")
+            let listed = Names.new()
+            if colon < part.len() { for w in words_of(part[colon + 1..]) { listed.add(w, 0) } }
+            conditions.push(Condition { kind, words: move listed })
+        }
+        found[h].rules.push(Rule { sense, conditions })
+    }
+    let classes = Names.new()
+    let class_names: Vec<str> = ["TO", "DET", "POSS", "SUBJ", "OBJ", "MODAL", "DO", "BE", "HAVE", "NEG", "PREP", "CONJ", "ADV"]
+    let lists: Vec<str> = [
+        "to",
+        "the a an this that these those every each no some any another such what which whose",
+        "my your his her its our their",
+        "i you he she it we they who",
+        "me him us them",
+        "will would shall should can could may might must 'll 'd won't can't cannot couldn't shouldn't wouldn't let's please",
+        "do does did don't doesn't didn't",
+        "am is are was were be been being isn't aren't wasn't weren't i'm you're we're they're he's she's it's that's there's",
+        "have has had having haven't hasn't hadn't i've you've we've they've",
+        "not never",
+        "of in on at by for from with into onto over under about after before between through during without within against among around across behind beside near upon toward towards as than like",
+        "and or but nor so yet if because although though while when where unless until since whether",
+        "very too quite rather more most less least also just only even still always often sometimes usually again now then here there soon already almost",
+    ]
+    for i in 0..lists.len() { for w in words_of(lists[i]) { classes.add(w, i.to_u32()) } }
+    Homographs { words, rows: found, plural_bases, pooled_bias, pooled, classes, class_names }
+}
+
+/// True for a homograph and for the regular -s form of a noun-or-verb one.
+pub fn Homographs.covers(h: Homographs, word: [u8]) -> bool {
+    h.words.has(word) || (ends(word, "s") && h.plural_bases.has(word[..word.len() - 1]))
+}
+
+/// A text as the rules see it: the words as written and each punctuation mark, one after another.
+pub struct Written {
+    text: Vec<u32>
+    /// Where each token ends in `text`.
+    ends: Vec<u32>
+}
+
+pub fn Written.new() -> Written { Written { text: [], ends: [] } }
+fn Written.clear(mut w: Written) {
+    w.text.clear()
+    w.ends.clear()
+}
+fn Written.len(w: Written) -> u64 { w.ends.len() }
+fn Written.token(w: Written, i: u64) -> [u32] { w.text[if i == 0 { 0 } else { w.ends[i - 1].to_u64() }..w.ends[i].to_u64()] }
+fn Written.is_mark(w: Written, i: u64, mark: u32) -> bool {
+    let t = w.token(i)
+    t.len() == 1 && t[0] == mark
+}
+fn Written.ends_sentence(w: Written, i: u64) -> bool { w.is_mark(i, '.') || w.is_mark(i, '?') || w.is_mark(i, '!') }
+
+/// The tokens of one sentence, `from` up to `to`, and the features the scorer adds up for the word at `at`.
+struct Scene { from: u64, to: u64, at: u64 }
+
+const TAG_START: u8 = 100
+const TAG_END: u8 = 101
+const TAG_NUM: u8 = 102
+const TAG_PUNCT: u8 = 103
+const TAG_POS: u8 = 104
+const TAG_LY: u8 = 105
+const TAG_ING: u8 = 106
+const TAG_ED: u8 = 107
+const TAG_S: u8 = 108
+const TAG_CAP: u8 = 109
+const TAG_W: u8 = 110
+
+/// `token` as ASCII in lower case. The words the rules ask about are ASCII; another character stays as it is.
+fn low_bytes(k: Chars, token: [u32], mut out: Vec<u8>) {
+    for c in token { push_utf8(mut out, k.lower(c)) }
+}
+
+pub fn push_utf8(mut out: Vec<u8>, c: u32) {
+    if c < 128 {
+        out.push(c.to_u8())
+    } else if c < 0x800 {
+        out.push((192 | c >> 6).to_u8())
+        out.push((128 | c & 63).to_u8())
+    } else if c < 0x10000 {
+        out.push((224 | c >> 12).to_u8())
+        out.push((128 | c >> 6 & 63).to_u8())
+        out.push((128 | c & 63).to_u8())
+    } else {
+        out.push((240 | c >> 18).to_u8())
+        out.push((128 | c >> 12 & 63).to_u8())
+        out.push((128 | c >> 6 & 63).to_u8())
+        out.push((128 | c & 63).to_u8())
+    }
+}
+
+/// The coarse grammatical class of the token at `offset` from the word, from closed lists and endings.
+fn Homographs.tag(h: Homographs, k: Chars, w: Written, s: Scene, offset: i64) -> u8 {
+    let place = s.at.to_i64() + offset
+    if place < s.from.to_i64() { return TAG_START }
+    if place >= s.to.to_i64() { return TAG_END }
+    let token = w.token(place.to_u64())
+    if !k.is_alpha(token[0]) { return if k.is_digit(token[0]) { TAG_NUM } else { TAG_PUNCT } }
+    let low: Vec<u8> = []
+    low_bytes(k, token, mut low)
+    let class = h.classes.find(low)
+    if class != NONE { return class.to_u8() }
+    if ends(low, "'s") && low.len() > 3 { return TAG_POS }
+    if ends(low, "ly") && low.len() > 3 { return TAG_LY }
+    if ends(low, "ing") && low.len() > 4 { return TAG_ING }
+    if ends(low, "ed") && low.len() > 3 { return TAG_ED }
+    if ends(low, "s") && !ends(low, "ss") && low.len() > 3 { return TAG_S }
+    if k.is_upper(token[0]) { TAG_CAP } else { TAG_W }
+}
+
+fn Homographs.tag_name(h: Homographs, tag: u8) -> str {
+    if tag < 100 { return h.class_names[tag.to_u64()].clone() }
+    let names: Vec<str> = ["<s>", "</s>", "NUM", "PUNCT", "POS", "LY", "ING", "ED", "S", "CAP", "W"]
+    names[(tag - 100).to_u64()].clone()
+}
+
+/// The token at `offset` from the word, in lower case; "<s>" before the sentence and "</s>" after it.
+fn neighbour(k: Chars, w: Written, s: Scene, offset: i64, mut out: Vec<u8>) {
+    let place = s.at.to_i64() + offset
+    if place < s.from.to_i64() {
+        out.push_str("<s>")
+    } else if place >= s.to.to_i64() {
+        out.push_str("</s>")
+    } else {
+        low_bytes(k, w.token(place.to_u64()), mut out)
+    }
+}
+
+/// The names of the features that are on for the word, in the order the reference adds them.
+fn Homographs.features(h: Homographs, k: Chars, w: Written, s: Scene) -> Vec<Vec<u8>> {
+    let tp2 = h.tag_name(h.tag(k, w, s, -2))
+    let tp1 = h.tag_name(h.tag(k, w, s, -1))
+    let tn1 = h.tag_name(h.tag(k, w, s, 1))
+    let tn2 = h.tag_name(h.tag(k, w, s, 2))
+    let out: Vec<Vec<u8>> = [
+        std.bytes.of_str("tp1=$tp1"), std.bytes.of_str("tp2=$tp2"), std.bytes.of_str("tn1=$tn1"), std.bytes.of_str("tn2=$tn2"),
+        std.bytes.of_str("tp2p1=$tp2+$tp1"), std.bytes.of_str("tp1n1=$tp1+$tn1"), std.bytes.of_str("tn1n2=$tn1+$tn2"),
+    ]
+    if s.at == s.from {
+        out.push(std.bytes.of_str("first"))
+    } else if k.is_upper(w.token(s.at)[0]) {
+        out.push(std.bytes.of_str("cap"))
+    }
+    let offsets: Vec<i64> = [-1, -2, 1, 2]
+    let labels: Vec<str> = ["p1=", "p2=", "n1=", "n2="]
+    for i in 0..4u64 {
+        let name = std.bytes.of_str(labels[i])
+        neighbour(k, w, s, offsets[i], mut name)
+        out.push(move name)
+    }
+    // The other words within six tokens, each once, in the order of their spelling.
+    let target: Vec<u8> = []
+    low_bytes(k, w.token(s.at), mut target)
+    let nearby: Vec<Vec<u8>> = []
+    let from = if s.at >= s.from + WINDOW { s.at - WINDOW } else { s.from }
+    for i in from..std.num.min(s.to, s.at + WINDOW + 1) {
+        let token = w.token(i)
+        if !k.is_alpha(token[0]) { continue }
+        let low: Vec<u8> = []
+        low_bytes(k, token, mut low)
+        if std.bytes.eq(low, target) || nearby.contains(low) { continue }
+        nearby.push(move low)
+    }
+    nearby.sort_by { a, b => std.bytes.cmp(a, b) }
+    for word in nearby {
+        let name = std.bytes.of_str("w=")
+        name.push_bytes(word)
+        out.push(move name)
+    }
+    move out
+}
+
+/// The weights of the features `names` added up as Python's `sum` adds floats: with the lost low bits of each
+/// step kept and put back at the end. `only_shared` takes just the features all noun-or-verb words share.
+fn Weights.total(w: Weights, names: [Vec<u8>], only_shared: bool) -> f64 {
+    let total = 0.0
+    let lost = 0.0
+    let started = false
+    for name in names {
+        if only_shared && !(name[0] == 't' || is(name, "first") || is(name, "cap")) { continue }
+        let row = w.names.find(name)
+        let x = if row == NONE { 0.0 } else { w.values[row.to_u64()] }
+        if !started {
+            // The first step adds to the whole number 0, with nothing lost.
+            total = 0.0 + x
+            started = true
+            continue
+        }
+        let t = total + x
+        if total.abs() >= x.abs() { lost += (total - t) + x } else { lost += (x - t) + total }
+        total = t
+    }
+    if lost != 0.0 && lost.is_finite() { total += lost }
+    total
+}
+
+/// The nearest token to the left of the word that is not of a skipped class, in lower case, with "'ll" and
+/// "'ve" read as "will" and "have". `more` also skips pronouns and articles.
+fn Homographs.left(h: Homographs, k: Chars, w: Written, s: Scene, more: bool) -> Vec<u8> {
+    for back in 1..6i64 {
+        if s.at.to_i64() - back < s.from.to_i64() { break }
+        let tag = h.tag(k, w, s, -back)
+        // adverbs, "not" and words in -ly; then subjects, objects, articles and "my", "your"
+        if tag == 12 || tag == 9 || tag == TAG_LY || (more && (tag == 3 || tag == 4 || tag == 1 || tag == 2)) { continue }
+        let low: Vec<u8> = []
+        low_bytes(k, w.token((s.at.to_i64() - back).to_u64()), mut low)
+        if ends(low, "'ll") { return std.bytes.of_str("will") }
+        if ends(low, "'ve") { return std.bytes.of_str("have") }
+        return low
+    }
+    std.bytes.of_str("<s>")
+}
+
+fn Homographs.holds(h: Homographs, k: Chars, c: Condition, w: Written, s: Scene, joined: bool) -> bool {
+    if c.kind == RULE_FIRST { return s.at == s.from }
+    if c.kind == RULE_AUX { return c.words.has(h.left(k, w, s, true)) }
+    if c.kind == RULE_BEFORE { return c.words.has(h.left(k, w, s, false)) }
+    let low: Vec<u8> = []
+    if c.kind == RULE_JOINED {
+        if !joined || s.at == s.from { return false }
+        low_bytes(k, w.token(s.at - 1), mut low)
+        return c.words.has(low)
+    }
+    if c.kind == RULE_NEXT {
+        neighbour(k, w, s, 1, mut low)
+        return c.words.has(low)
+    }
+    let from = if s.at >= s.from + WINDOW { s.at - WINDOW } else { s.from }
+    for i in from..std.num.min(s.to, s.at + WINDOW + 1) {
+        low.clear()
+        low_bytes(k, w.token(i), mut low)
+        if c.words.has(low) { return true }
+    }
+    false
+}
+
+/// Which sense of homograph `row` the token at `index` of `w` has: hand rules first, then the scorer.
+fn Homographs.choose(h: Homographs, k: Chars, row: u64, w: Written, index: u64, joined: bool) -> u64 {
+    let entry = h.rows[row]
+    // The sentence around the word.
+    let from = index
+    while from > 0 && !w.ends_sentence(from - 1) { from -= 1 }
+    let to = index
+    while to < w.len() && !w.ends_sentence(to) { to += 1 }
+    let s = Scene { from, to: std.num.min(to + 1, w.len()), at: index }
+    for rule in entry.rules {
+        let all = true
+        for c in rule.conditions { if !h.holds(k, c, w, s, joined) { all = false } }
+        if all { return rule.sense }
+    }
+    let names = h.features(k, w, s)
+    if entry.noun_verb {
+        let verb = h.pooled_bias + h.pooled.total(names, true)
+        verb += entry.bias[0] + entry.weights[0].total(names, false)
+        // The verb reading scores `verb` and any other `-verb`; the first of the best wins.
+        let best: u64 = 0
+        for i in 1..entry.senses.len() {
+            let score = if entry.senses[i].role == 'v' { verb } else { -verb }
+            let top = if entry.senses[best].role == 'v' { verb } else { -verb }
+            if score > top { best = i }
+        }
+        return best
+    }
+    let best: u64 = 0
+    let top = 0.0
+    for i in 0..entry.senses.len() {
+        let score = entry.bias[i] + entry.weights[i].total(names, false)
+        if i == 0 || score > top {
+            best = i
+            top = score
+        }
+    }
+    best
+}
+
+/// The phones of homograph `word` at token `index` of `w`, added to `out`; `joined` says a hyphen joins it to
+/// the word before. Returns whether the -s ending is still to be added.
+pub fn Homographs.pronounce(h: Homographs, k: Chars, word: [u8], w: Written, index: u64, joined: bool, mut out: Vec<u8>) -> bool {
+    let row = h.words.find(word)
+    if row != NONE {
+        out.push_bytes(h.rows[row.to_u64()].senses[h.choose(k, row.to_u64(), w, index, joined)].phones)
+        return false
+    }
+    let row = h.words.find(word[..word.len() - 1]).to_u64()
+    let entry = h.rows[row]
+    // "separates" can only be the verb.
+    let noun = entry.senses.find_index({ s => s.role == 'n' }) ?? MISS
+    if noun != MISS && is(entry.senses[noun].id, "adj") {
+        let verb = entry.senses.find_index({ s => s.role == 'v' }) ?? 0
+        out.push_bytes(entry.senses[verb].phones)
+    } else {
+        out.push_bytes(entry.senses[h.choose(k, row, w, index, joined)].phones)
+    }
+    true
+}

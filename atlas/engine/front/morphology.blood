@@ -1,0 +1,278 @@
+/// Words the dictionary lacks but can be built from words it has: plurals, possessives, -ed, -ing, -ly and
+/// other regular endings, a few prefixes, compounds of two dictionary words and British spellings. The stem
+/// comes from the dictionary; the ending is added by rule, with what English does at the seam (the flap of
+/// "waited", the r of "starring", "dogs" against "cats"). This follows `dizione/morphology.py`.
+namespace front
+
+fn is_consonant_letter(c: u8) -> bool { c >= 'a' && c <= 'z' && c != 'a' && c != 'e' && c != 'i' && c != 'o' && c != 'u' && c != 'y' }
+
+/// Stem + ending, adjusted at the seam.
+fn join(stem: [u8], ending: [u8]) -> Vec<u8> {
+    let out = stem.to_vec()
+    if stem.len() > 0 && ending.len() > 0 {
+        let end = out.len() - 1
+        let last = place_of(out[end])
+        let stress = stress_of(out[end])
+        let first = place_of(ending[0])
+        if first >= FIRST_VOWEL {
+            if last == AR || last == OR_OPEN || last == OR_CLOSE || last == IR || last == AIR {
+                // star + ing: the vowel and its r part.
+                out[end] = phone(if last == AR { AA } else if last == OR_OPEN { AW_LONG } else if last == OR_CLOSE { O_LONG } else if last == IR { IH } else { EH }, stress)
+                out.push(R)
+            } else if last == ER_WEAK || last == ER || last == IRE || last == UR {
+                out.push(R)                                                       // wander + ing, sure + er
+            } else if last == T && out.len() > 1 && (is_vowel(out[end - 1]) || place_of(out[end - 1]) == R) && stress_of(ending[0]) == 0
+                && !(first == SCHWA && ending.len() > 1 && place_of(ending[1]) == N) {
+                out[end] = FLAP                                                   // wait + ed
+            } else if last == I_SHORT {
+                out[end] = phone(if first != IH { IH } else { I_SHORT }, stress)  // storm·y + er; carry + ing
+            }
+        } else if last == I_SHORT && (first == N || first == L || first == F || first == M) {
+            out[end] = phone(IH, stress)                                          // happi + ness, happi + ly
+        } else if last == N && (first == K || first == G) {
+            out[end] = NG
+        }
+    }
+    out.push_bytes(ending)
+    move out
+}
+
+fn plural(stem: [u8]) -> Vec<u8> {
+    let last = place_of(stem[stem.len() - 1])
+    if last == S || last == Z || last == SH || last == ZH || last == CH || last == JH { return join(stem, [I_BARRED, Z]) }
+    if last == P || last == T || last == K || last == F || last == TH || last == STOP { return join(stem, [S]) }
+    join(stem, [Z])
+}
+
+fn past(stem: [u8]) -> Vec<u8> {
+    let last = place_of(stem[stem.len() - 1])
+    if last == T || last == D || last == FLAP { return join(stem, [I_BARRED, D]) }
+    if last == P || last == T || last == K || last == F || last == TH || last == STOP || last == S || last == SH || last == CH { return join(stem, [T]) }
+    join(stem, [D])
+}
+
+fn adverb(stem: [u8]) -> Vec<u8> {
+    let last = place_of(stem[stem.len() - 1])
+    if last == L_WHOLE || last == L { join(stem, [I_SHORT]) } else { join(stem, [L, I_SHORT]) }
+}
+
+/// Two words said as one: the second keeps only a lesser stress ("sandpiper").
+fn compound(first: [u8], second: [u8]) -> Vec<u8> {
+    let lesser: Vec<u8> = [if stress_of(p) == 1 { with_stress(p, 2) } else { p } for p in second]
+    join(first, lesser)
+}
+
+/// A short vowel before a single consonant at the end: such a stem would have doubled the consonant
+/// ("hopped"), so "hoped" comes from "hope".
+fn short_stem(body: [u8]) -> bool {
+    let n = body.len()
+    let single = n >= 2 && has_byte("bcdfgklmnprstvz", body[n - 1]) && is_plain_vowel(body[n - 2]) && (n == 2 || !is_plain_vowel(body[n - 3]))
+    let th = n >= 3 && body[n - 2] == 't' && body[n - 1] == 'h' && is_plain_vowel(body[n - 3]) && (n == 3 || !is_plain_vowel(body[n - 4]))
+    single || th
+}
+
+fn is_plain_vowel(c: u8) -> bool { c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' }
+
+fn with_more(body: [u8], more: str) -> Vec<u8> {
+    let out = body.to_vec()
+    out.push_str(more)
+    move out
+}
+
+/// Spellings the stem may have had before an ending that starts with a vowel.
+fn stems(body: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [body.to_vec()]
+    let n = body.len()
+    if n > 2 && body[n - 1] == body[n - 2] && is_consonant_letter(body[n - 1]) { out.push(body[..n - 1].to_vec()) }   // stopp-ed
+    if n > 0 && (is_consonant_letter(body[n - 1]) || body[n - 1] == 'u') {
+        if short_stem(body) {
+            let _ = try out.insert(0, with_more(body, "e"))                       // lov-ed, spong-ing
+        } else {
+            out.push(with_more(body, "e"))
+        }
+    }
+    if n > 2 && body[n - 1] == 'i' { out.push(with_more(body[..n - 1], "y")) }    // stormi-er
+    move out
+}
+
+/// The pronunciation of a stem: from the dictionary, or built in turn, up to two endings deep.
+fn stem(d: Data, spelling: [u8], depth: u64) -> Vec<u8> {
+    if spelling.len() < 2 { return [] }
+    let known = d.known(spelling)
+    if known.len() > 0 { return known.to_vec() }
+    if depth < 2 { derive(d, spelling, depth + 1) } else { [] }
+}
+
+/// What to add to the first stem that is found.
+enum Build { Plural, Same, Leaves, Past, Adverb, Ending(Vec<u8>) }
+
+/// The first of `candidates` that has a pronunciation, with the ending built on. As in the reference, the
+/// first stem found decides, even when the ending does not fit it.
+fn first(d: Data, candidates: [Vec<u8>], depth: u64, build: Build) -> Vec<u8> {
+    for spelling in candidates {
+        let found = stem(d, spelling, depth)
+        if found.len() == 0 { continue }
+        return match build {
+            .Plural => plural(found),
+            .Same => found,
+            .Leaves => {
+                // "wolves" from "wolf": the f becomes v.
+                if place_of(found[found.len() - 1]) != F { return [] }
+                found[found.len() - 1] = V
+                join(found, [Z])
+            },
+            .Past => past(found),
+            .Adverb => adverb(found),
+            .Ending(phones) => join(found, phones),
+        }
+    }
+    []
+}
+
+fn one(spelling: [u8]) -> Vec<Vec<u8>> { [spelling.to_vec()] }
+
+/// The pronunciation of `word` from a shorter dictionary word, or nothing.
+fn derive(d: Data, word: [u8], depth: u64) -> Vec<u8> {
+    let n = word.len()
+    if ends(word, "'s") { return first(d, one(word[..n - 2]), depth, .Plural) }
+    if ends(word, "s'") { return first(d, one(word[..n - 1]), depth, .Same) }
+    if ends(word, "ies") && n > 4 {
+        let found = first(d, one(with_more(word[..n - 3], "y")), depth, .Plural)
+        if found.len() > 0 { return found }
+    }
+    if ends(word, "ves") && n > 4 {
+        let found = first(d, [with_more(word[..n - 3], "f"), with_more(word[..n - 3], "fe")], depth, .Leaves)
+        if found.len() > 0 { return found }
+    }
+    if ends(word, "es") && n > 3 && has_byte("sxzh", word[n - 3]) {
+        let found = first(d, one(word[..n - 2]), depth, .Plural)
+        if found.len() > 0 { return found }
+    }
+    if ends(word, "s") && !(ends(word, "ss") || ends(word, "us") || ends(word, "is")) && n > 3 {
+        let found = first(d, one(word[..n - 1]), depth, .Plural)
+        if found.len() > 0 { return found }
+    }
+    if ends(word, "ied") && n > 4 {
+        let found = first(d, one(with_more(word[..n - 3], "y")), depth, .Past)
+        if found.len() > 0 { return found }
+    }
+    if ends(word, "ed") && n > 3 {
+        let found = first(d, stems(word[..n - 2]), depth, .Past)
+        if found.len() > 0 { return found }
+    }
+    if ends(word, "ing") && n > 4 {
+        let found = first(d, stems(word[..n - 3]), depth, .Ending([IH, NG]))
+        if found.len() > 0 { return found }
+    }
+    if ends(word, "ily") && n > 4 {
+        let found = first(d, one(with_more(word[..n - 3], "y")), depth, .Adverb)
+        if found.len() > 0 { return found }
+    }
+    if ends(word, "ly") && n > 3 {
+        let candidates: Vec<Vec<u8>> = if ends(word, "bly") || ends(word, "ply") {
+            [word[..n - 2].to_vec(), with_more(word[..n - 2], "le"), with_more(word[..n - 1], "e")]
+        } else {
+            one(word[..n - 2])
+        }
+        let found = first(d, candidates, depth, .Adverb)
+        if found.len() > 0 { return found }
+    }
+    // Endings that leave the stem's stress alone.
+    let lesser = 2u8 << 6
+    let endings: Vec<(str, Vec<u8>)> = [
+        ("fully", [F, L_WHOLE, I_SHORT]), ("lessly", [L, SCHWA, S, L, I_SHORT]), ("ness", [N, SCHWA, S]), ("less", [L, SCHWA, S]),
+        ("ments", [M, SCHWA, N, T, S]), ("ment", [M, SCHWA, N, T]), ("ful", [F, L_WHOLE]), ("ship", [SH, IH | lesser, P]),
+        ("hood", [H, U_SHORT | lesser, D]), ("like", [L, AY | lesser, K]), ("dom", [D, SCHWA, M]), ("ish", [IH, SH]),
+        ("able", [SCHWA, B, L_WHOLE]), ("ism", [IH, Z, SCHWA, M]), ("ist", [IH, S, T]), ("wards", [W, ER_WEAK, D, Z]),
+        ("ward", [W, ER_WEAK, D]), ("age", [IH, JH]), ("ers", [ER_WEAK, Z]), ("er", [ER_WEAK]), ("est", [IH, S, T]), ("y", [I_SHORT]),
+    ]
+    for e in endings {
+        let spelling: [u8] = e.0
+        if !ends(word, e.0) || n <= spelling.len() + 2 { continue }
+        let body = word[..n - spelling.len()]
+        if spelling.len() == 1 && !is_consonant_letter(body[body.len() - 1]) { continue }      // "copay" is not "copa" + y
+        let candidates: Vec<Vec<u8>> = if is_vowel(e.1[0]) { stems(body) } else if ends(body, "i") {
+            [with_more(body[..body.len() - 1], "y"), body.to_vec()]
+        } else {
+            one(body)
+        }
+        let found = first(d, candidates, depth, .Ending(e.1.clone()))
+        if found.len() > 0 { return found }
+    }
+    // Prefixes: the form before a stem stressed on its first syllable, and the form otherwise.
+    let prefixes: Vec<(str, Vec<u8>, Vec<u8>)> = [
+        ("under", [UH_OPEN | lesser, N, D, ER_WEAK], [UH_OPEN | lesser, N, D, ER_WEAK]), ("over", [OW | lesser, V, ER_WEAK], [OW | lesser, V, ER_WEAK]),
+        ("anti", [AE | lesser, N, T, I_SHORT], [AE | lesser, N, T, I_SHORT]), ("semi", [S, EH | lesser, M, I_SHORT], [S, EH | lesser, M, I_SHORT]),
+        ("non", [N, AA | lesser, N], [N, AA | lesser, N]), ("out", [OU | lesser, T], [OU | lesser, T]),
+        ("dis", [D, IH, S], [D, IH | lesser, S]), ("mis", [M, IH, S], [M, IH | lesser, S]), ("un", [UH_OPEN, N], [UH_OPEN | lesser, N]),
+        ("in", [IH, N], [IH | lesser, N]), ("re", [R, I_BARRED], [R, IY | lesser]), ("pre", [P, R, IY | lesser], [P, R, IY | lesser]),
+    ]
+    for p in prefixes {
+        let spelling: [u8] = p.0
+        if !starts(word, p.0) || n <= spelling.len() + 2 { continue }
+        let found = stem(d, word[spelling.len()..], depth)
+        if found.len() == 0 { continue }
+        let first_stress: u8 = 0
+        for x in found {
+            if is_vowel(x) {
+                first_stress = stress_of(x)
+                break
+            }
+        }
+        return join(if first_stress == 1 { p.1 } else { p.2 }, found)
+    }
+    let british: Vec<(str, str)> = [
+        ("isation", "ization"), ("ising", "izing"), ("ised", "ized"), ("ises", "izes"), ("ise", "ize"), ("yse", "yze"), ("our", "or"),
+        ("ourable", "orable"), ("ours", "ors"), ("oured", "ored"), ("ouring", "oring"), ("tre", "ter"), ("tres", "ters"), ("bre", "ber"),
+        ("ence", "ense"), ("ogue", "og"), ("mme", "m"), ("lled", "led"), ("lling", "ling"), ("ller", "ler"), ("oul", "ol"), ("ae", "e"),
+        ("enqui", "inqui"),
+    ]
+    for b in british {
+        let old: [u8] = b.0
+        if old.len() > n { continue }
+        for at in 0..=n - old.len() {
+            if !std.bytes.eq(word[at..at + old.len()], old) { continue }
+            let other = with_more(word[..at], b.1)
+            other.push_bytes(word[at + old.len()..])
+            let found = stem(d, other, depth)
+            if found.len() > 0 { return found }
+            break
+        }
+    }
+    if depth == 0 && n >= 8 {
+        // Two dictionary words of four letters or more: "sandpiper", "houseplant". Shorter halves turn up
+        // by chance too often ("couplet" is not "coup" + "let"). The even split wins.
+        let best: u64 = 0
+        let left: Vec<u8> = []
+        let right: Vec<u8> = []
+        for cut in 4..n - 3 {
+            let a = d.ordinary(word[..cut])
+            if a.len() == 0 { continue }
+            let b = second_half(d, word[cut..])
+            let score = std.num.min(cut, n - cut)
+            if b.len() > 0 && score > best {
+                best = score
+                left = a.to_vec()
+                right = move b
+            }
+        }
+        if best > 0 { return compound(left, right) }
+    }
+    []
+}
+
+/// The second half of a compound, which may carry a plural ending ("wagonways" = wagon + way + s).
+fn second_half(d: Data, spelling: [u8]) -> Vec<u8> {
+    let found = d.ordinary(spelling)
+    if found.len() > 0 { return found.to_vec() }
+    let n = spelling.len()
+    if ends(spelling, "s") && !(ends(spelling, "ss") || ends(spelling, "us") || ends(spelling, "is")) && n > 3 {
+        let single = d.ordinary(spelling[..n - 1])
+        if single.len() > 0 {
+            // The plural's own entry when the dictionary has one ("winds", not the verb).
+            let listed = d.known(spelling)
+            return if listed.len() > 0 { listed.to_vec() } else { plural(single) }
+        }
+    }
+    []
+}

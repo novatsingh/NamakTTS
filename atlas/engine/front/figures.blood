@@ -1,0 +1,1021 @@
+/// The rules that need a digit: money, times, dates, telephone numbers, versions, codes, units, fractions
+/// and ranges. They run in this order, each over the whole text.
+namespace front
+
+fn figures(d: Data, mut w: Work) {
+    let p = d.rules.p
+    if has_char(w.text, '$') { sub(d, p.formula_end, mut w, formula_end) }
+    sub(d, p.height, mut w, height)                          // a height: 6'2", 5' 11''
+    sub(d, p.height_feet, mut w, height_feet)                // 5ft 6in
+    // Continental figures become American ones, so every rule below sees one notation.
+    sub(d, p.continental, mut w, continental)
+    put(d, p.comma_after_sign, mut w, "\\1.\\2")
+    put(d, p.comma_before_sign, mut w, "\\1.\\2")
+    sub(d, p.money, mut w, money)
+    put(d, p.range_before_sign, mut w, "\\1 to ")            // 5-10 €
+    sub(d, p.money_after, mut w, money_after)
+    sub(d, p.cents, mut w, cents)
+
+    // Times of day, lengths of time, ratios.
+    sub(d, p.time_zone, mut w, time_zone)
+    put(d, p.dot_time_half, mut w, "\\1:\\2")                // 7.30 pm
+    sub(d, p.dot_time, mut w, dot_time)                      // at 6.30, 6.30 in the morning
+    sub(d, p.dot_times, mut w, dot_times)
+    put(d, p.time_range, mut w, "\\1 to ")
+    put(d, p.hour_range, mut w, "\\1 to ")                   // 3-4pm
+    sub(d, p.ratio, mut w, ratio)
+    sub(d, p.time, mut w, time)
+    sub(d, p.hour, mut w, hour)
+
+    // Dates. Whether the day comes first is read from all the dates of the text.
+    let day_first = false
+    let month_first = false
+    let walk = Walk.new()
+    while p.slash_pairs.next(d.chars, w.text, mut walk, mut w.m) {
+        let a = value(d.chars, w.group(1))
+        let b = value(d.chars, w.group(2))
+        if a == 24 && b == 7 { continue }
+        if a > 12 && 12 >= b { day_first = true }
+        if b > 12 && 12 >= a { month_first = true }
+    }
+    w.day_first = day_first && !month_first
+    w.dated = p.full_slash_date.search(d.chars, w.text, mut w.m)
+    sub(d, p.iso_date, mut w, iso_date)
+    sub(d, p.iso_slash_date, mut w, iso_date)
+    sub(d, p.dot_date, mut w, dot_date)
+    sub(d, p.slash_date, mut w, slash_date)
+    sub(d, p.month_days, mut w, month_days)
+    sub(d, p.days_month, mut w, days_month)
+    sub(d, p.month_day, mut w, month_day)
+    sub(d, p.day_month, mut w, day_month)
+
+    // Telephone numbers, versions, codes.
+    sub(d, p.phone, mut w, long_phone)
+    sub(d, p.short_phone, mut w, short_phone)
+    sub(d, p.version, mut w, version)
+    sub(d, p.v_version, mut w, v_version)
+    sub(d, p.named_version, mut w, named_version)
+    sub(d, p.code, mut w, code)
+    sub(d, p.slashed, mut w, slashed)
+    sub(d, p.grouped, mut w, grouped)
+
+    put(d, p.minus, mut w, " minus ")
+    put(d, p.by, mut w, " by ")                              // 3 × 4 metres
+    put(d, p.times, mut w, " times ")
+    sub(d, p.dimensions, mut w, dimensions)                  // 4x4, 1920x1080
+    sub(d, p.chat_form, mut w, chat_form)
+    sub(d, p.decade, mut w, decade)
+    sub(d, p.ordinal, mut w, ordinal_number)
+    sub(d, p.resolution, mut w, resolution)                  // 1080p
+    put(d, p.percent_range, mut w, "\\1 to ")                // 10-20%
+    sub(d, p.percent, mut w, percent)
+    sub(d, p.area_plain, mut w, square)
+    sub(d, p.unit, mut w, measure)
+    sub(d, p.mixed_fraction, mut w, mixed_fraction)
+    sub(d, p.fraction, mut w, fraction)
+    sub(d, p.year_range, mut w, year_range)
+    sub(d, p.short_years, mut w, short_years)                // 1939-45, 2010-11
+    sub(d, p.range, mut w, range)
+    sub(d, p.times_x, mut w, times_x)
+    put(d, p.power, mut w, " to the power of ")
+}
+
+/// The number in group `g`, which is known to be short.
+fn Work.count(w: Work, k: Chars, g: u64) -> u64 { value(k, w.text[w.m.start(g)..w.m.end(g)]) }
+
+/// "$x = 2$": the sign after the last figure closes a formula, it is not a currency written after an amount.
+/// It becomes a mark no rule knows, so the rest is read as it was before.
+fn formula_end(d: Data, mut w: Work) {
+    for i in w.m.start(0)..w.m.end(0) - 1 { w.out.push(w.text[i]) }
+    w.out.push(FORMULA_SIGN)
+}
+
+fn height(d: Data, mut w: Work) {
+    w.out.push(' ')
+    cardinal(w.count(d.chars, 1), mut w.out)
+    w.say(" foot ")
+    cardinal(w.count(d.chars, 2), mut w.out)
+    w.out.push(' ')
+}
+
+fn height_feet(d: Data, mut w: Work) {
+    w.out.push(' ')
+    cardinal(w.count(d.chars, 1), mut w.out)
+    w.say(" feet ")
+    cardinal(w.count(d.chars, 2), mut w.out)
+    w.say(" inches ")
+}
+
+/// "1.299,50" as "1,299.50". Four groups that could be an internet address are left alone.
+fn continental(d: Data, mut w: Work) {
+    let k = d.chars
+    let whole = w.group(1)
+    let groups: u64 = 1
+    let small = true
+    let from: u64 = 0
+    for i in 0..=whole.len() {
+        if i == whole.len() || whole[i] == '.' {
+            if value(k, whole[from..i]) > 255 { small = false }
+            if i < whole.len() { groups += 1 }
+            from = i + 1
+        }
+    }
+    if groups == 4 && small {
+        w.same()
+        return
+    }
+    for i in w.m.start(1)..w.m.end(1) { w.out.push(if w.text[i] == '.' { ',' } else { w.text[i] }) }
+    w.out.push('.')
+    w.keep(2)
+}
+
+// ---- money ----
+
+fn amount(k: Chars, row: u32, whole: [u32], fraction: [u32], scale: [u32], before_noun: bool, mut out: Vec<u32>) {
+    let names = money_names(row)
+    let many = if before_noun { names.one } else { names.many }       // "a $5 fee": five dollar fee
+    let cents = if before_noun { names.cent } else { names.cents }
+    if scale.len() > 0 {
+        number_parts(k, whole, fraction, mut out)
+        out.push(' ')
+        let letter = ascii_low(scale[0])
+        if scale.len() == 1 || (scale.len() == 2 && letter == 'b') {
+            say(mut out, if letter == 'k' { "thousand" } else if letter == 'm' { "million" } else if letter == 'b' { "billion" } else { "trillion" })
+        } else {
+            for c in scale { out.push(k.lower(c)) }
+        }
+        out.push(' ')
+        say(mut out, many)
+        return
+    }
+    if fraction.len() > 0 && (fraction.len() > 2 || names.cent.len() == 0) {
+        number_parts(k, whole, fraction, mut out)
+        out.push(' ')
+        say(mut out, many)
+        return
+    }
+    let units = counted_digits(k, whole)
+    let change = if fraction.len() == 1 { value(k, fraction) * 10 } else { value(k, fraction) }
+    if units.len() > 0 || change == 0 {
+        cardinal_text(k, whole, mut out)
+        out.push(' ')
+        say(mut out, if units.len() == 1 && units[0] == 1 { names.one } else { many })
+        if change != 0 && names.cent.len() > 0 { say(mut out, " and ") }
+    }
+    if change != 0 && names.cent.len() > 0 {
+        cardinal(change, mut out)
+        out.push(' ')
+        say(mut out, if change == 1 { names.cent } else { cents })
+    }
+}
+
+/// True when an amount describes the noun after it: "a $5 fee", "the $3 million deal", "an $8bn contract".
+/// "the $500 will be", "a $5 or $10 fee" are not.
+fn before_noun(d: Data, mut w: Work) -> bool {
+    let k = d.chars
+    let p = d.rules.p
+    let end = w.m.end(0)
+    if !p.noun_after.matches(k, w.text[end..], mut w.inner) { return false }
+    let noun: Vec<u8> = [c.to_u8() for c in w.text[end + w.inner.start(1)..end + w.inner.end(1)]]
+    if d.rules.not_a_noun.has(noun) { return false }
+    if !p.article_before.search(k, w.text[..w.m.start(0)], mut w.inner) { return false }
+    let article = w.text[w.inner.start(1)..w.inner.end(1)]
+    if low_is(article, "a") || low_is(article, "an") { return !(ends(noun, "ed") || ends(noun, "ly")) }
+    // "the $500 deposited", "your $50 remaining" are amounts.
+    !(ends(noun, "ed") || ends(noun, "ing") || ends(noun, "ly")) && (!ends(noun, "s") || ends(noun, "ss"))
+}
+
+fn money_words(d: Data, mut w: Work, minus: bool, symbol: u64, whole: u64, fraction: u64, scale: u64) {
+    let k = d.chars
+    let noun = before_noun(d, mut w)
+    let figure: Vec<u32> = [c for c in w.group(whole) if c != ',' && c != ' ']
+    let row = d.rules.currencies.find_chars(k, w.group(symbol), false)
+    w.say(if minus { " minus " } else { " " })
+    let none: [u32] = figure[0..0]
+    let cents: [u32] = if w.m.has(fraction) { w.text[w.m.start(fraction)..w.m.end(fraction)] } else { none }
+    let size: [u32] = if scale != 0 && w.m.has(scale) { w.text[w.m.start(scale)..w.m.end(scale)] } else { none }
+    amount(k, row, figure, cents, size, noun, mut w.out)
+    w.out.push(' ')
+}
+
+fn money(d: Data, mut w: Work) { money_words(d, mut w, w.m.has(1) || w.m.has(3), 2, 4, 5, 6) }
+
+/// A currency written after the amount: "20 €", "20€", "12.50 EUR", "750 000 $".
+fn money_after(d: Data, mut w: Work) { money_words(d, mut w, w.m.has(1), 4, 2, 3, 0) }
+
+fn cents(d: Data, mut w: Work) {
+    let one = w.m.len(1) == 1 && w.text[w.m.start(1)] == '1'
+    w.out.push(' ')
+    number_words(d.chars, w.text[w.m.start(1)..w.m.end(1)], mut w.out)
+    w.say(if one { " cent " } else { " cents " })
+}
+
+// ---- times ----
+
+fn time_zone(d: Data, mut w: Work) {
+    w.keep(1)
+    w.out.push(' ')
+    w.spelled_group(2)
+}
+
+/// " A M" or " P M" as letters, from the letter in group `dotted` ("p.m.") or `plain` ("pm"). A full stop
+/// that closes "p.m." is kept as a sentence end only when a new sentence follows.
+fn half_day(d: Data, mut w: Work, dotted: u64, plain: u64) {
+    if !w.m.has(dotted) && !w.m.has(plain) { return }
+    let letter = w.text[w.m.start(if w.m.has(dotted) { dotted } else { plain })]
+    let end = w.m.end(0)
+    let closes = w.m.has(dotted) && w.text[end - 1] == '.' && opens_sentence(d, w.text, end)
+    w.out.push(SPELL)
+    w.out.push(ascii_up(letter))
+    w.out.push('M')
+    w.out.push(END)
+    w.say(if closes { " . " } else { " " })
+}
+
+fn time(d: Data, mut w: Work) {
+    let k = d.chars
+    let hours = w.count(k, 1)
+    let minutes = w.count(k, 2)
+    let has_seconds = w.m.has(3)
+    let seconds = if has_seconds { w.count(k, 3) } else { 0 }
+    let half = w.m.has(4) || w.m.has(5)
+    let before = words_before(k, w.text, w.m.start(0), 3)
+    let after_at = before.len() > 0 && is(before[before.len() - 1], "at")
+    if has_seconds && !half && !after_at {
+        w.out.push(' ')
+        duration(hours, minutes, seconds, mut w.out)         // 2:03:45 is a length of time
+        w.out.push(' ')
+        return
+    }
+    if hours > 24 && !has_seconds && !half {
+        let after = word_after(k, w.text, w.m.end(0))
+        w.out.push(' ')
+        if any_in(before, d.rules.duration_words) || (after.len() > 0 && d.rules.duration_words.has_chars(k, w.text[after.from..after.to], true)) {
+            duration(0, hours, minutes, mut w.out)           // 48:12 long
+        } else {
+            cardinal(hours, mut w.out)
+            w.say(if minutes < 10 { " oh " } else { " " })
+            cardinal(minutes, mut w.out)
+        }
+        w.out.push(' ')
+        return
+    }
+    if hours > 24 {
+        w.same()
+        return
+    }
+    w.out.push(' ')
+    if minutes == 0 && !half && hours == 0 {
+        w.say("midnight")
+    } else {
+        cardinal(hours, mut w.out)
+        if minutes == 0 {
+            if !half { w.say(if hours > 12 { " hundred" } else { " o'clock" }) }   // 20:00
+        } else {
+            w.say(if minutes < 10 { " oh " } else { " " })
+            cardinal(minutes, mut w.out)
+        }
+    }
+    if has_seconds {
+        w.say(" and ")
+        count_of(seconds, "second", mut w.out)
+    }
+    w.out.push(' ')
+    half_day(d, mut w, 4, 5)
+}
+
+fn hour(d: Data, mut w: Work) {
+    w.out.push(' ')
+    cardinal(w.count(d.chars, 1), mut w.out)
+    w.out.push(' ')
+    half_day(d, mut w, 2, 3)
+}
+
+/// The hour without zeros in front, a colon, and the minutes as written.
+fn as_time(d: Data, mut w: Work) {
+    say_number(mut w.out, w.count(d.chars, 1))
+    w.out.push(':')
+    w.keep(2)
+}
+
+/// "6.30" as a time of day where the words around say so: "at 7.15", "6.30 in the morning", "until 10.45
+/// tonight". "at 6.25 percent", "at 7.15 each" stay figures.
+fn dot_time(d: Data, mut w: Work) {
+    let k = d.chars
+    let p = d.rules.p
+    let hours = w.count(k, 1)
+    let end = w.m.end(0)
+    if hours < 1 || hours > 23 {
+        w.same()
+        return
+    }
+    if p.time_of_day_after.matches(k, w.text[end..], mut w.inner) {
+        as_time(d, mut w)
+        return
+    }
+    let before = words_before(k, w.text, w.m.start(0), 1)
+    if before.len() > 0 && (is(before[0], "at") || is(before[0], "until") || is(before[0], "till")) && w.count(k, 2) % 5 == 0
+            && p.time_end_after.matches(k, w.text[end..], mut w.inner) {
+        as_time(d, mut w)
+        return
+    }
+    w.same()
+}
+
+/// "9.30 to 11.30" where the words before say it is a time of day.
+fn dot_times(d: Data, mut w: Work) {
+    let k = d.chars
+    if w.count(k, 1) > 23 || w.count(k, 4) > 23 || !any_in(words_before(k, w.text, w.m.start(0), 4), d.rules.clock_words)
+            || d.rules.p.not_a_time_after.matches(k, w.text[w.m.end(0)..], mut w.inner) {
+        w.same()
+        return
+    }
+    w.keep(1)
+    w.out.push(':')
+    w.keep(2)
+    w.keep(3)
+    w.keep(4)
+    w.out.push(':')
+    w.keep(5)
+}
+
+/// 16:9, 3:1, 1:25,000. Two digits after the colon are a time unless the words say "ratio".
+fn ratio(d: Data, mut w: Work) {
+    let k = d.chars
+    let second = w.group(2)
+    if w.m.len(1) <= 2 && second.len() == 2 && second[0] >= '0' && second[0] <= '5' {
+        let after = word_after(k, w.text, w.m.end(0))
+        if !(any_in(words_before(k, w.text, w.m.start(0), 3), d.rules.ratio_words)
+                || (after.len() > 0 && d.rules.ratio_words.has_chars(k, w.text[after.from..after.to], true))) {
+            w.same()
+            return
+        }
+    }
+    w.out.push(' ')
+    number_words(k, w.text[w.m.start(1)..w.m.end(1)], mut w.out)
+    w.say(" to ")
+    number_words(k, w.text[w.m.start(2)..w.m.end(2)], mut w.out)
+    w.out.push(' ')
+}
+
+// ---- dates ----
+
+/// Writes a date and says true, or says false when `month` and `day` are none. `year_text` is the year as
+/// written, or nothing. With `the`, "the fifth of May"; with `plain`, "March twenty" as written.
+fn date(k: Chars, number: u64, day: u64, year_text: [u32], the: bool, plain: bool, mut out: Vec<u32>) -> bool {
+    if number < 1 || number > 12 || day < 1 || day > 31 { return false }
+    out.push(' ')
+    if plain {
+        say(mut out, month(number))
+        out.push(' ')
+        cardinal(day, mut out)
+    } else if the {
+        say(mut out, "the ")
+        ordinal(day, mut out)
+        say(mut out, " of ")
+        say(mut out, month(number))
+    } else {
+        say(mut out, month(number))
+        out.push(' ')
+        ordinal(day, mut out)
+    }
+    if year_text.len() > 0 {
+        out.push(' ')
+        let n = value(k, year_text)
+        if year_text.len() == 4 {
+            year(n, mut out)
+        } else {
+            if n < 10 { say(mut out, "oh ") }
+            cardinal(n, mut out)
+        }
+    }
+    out.push(' ')
+    true
+}
+
+/// Group `g`, or nothing if it took no part.
+fn maybe(text: [u32], m: Matcher, g: u64) -> [u32] {
+    if m.has(g) { text[m.start(g)..m.end(g)] } else { text[0..0] }
+}
+
+/// The month a name stands for, by its first three letters.
+fn month_number(d: Data, name: [u32]) -> u64 { d.rules.months.find_chars(d.chars, name[..3], true).to_u64() + 1 }
+
+/// 2026-11-15 and 2026/11/15.
+fn iso_date(d: Data, mut w: Work) {
+    let k = d.chars
+    if !date(k, w.count(k, 2), w.count(k, 3), w.text[w.m.start(1)..w.m.end(1)], false, false, mut w.out) { w.same() }
+}
+
+fn slash_date(d: Data, mut w: Work) {
+    let k = d.chars
+    let first = w.count(k, 1)
+    let second = w.count(k, 2)
+    if (first > 12 && 12 >= second) || (w.day_first && second <= 12) { std.mem.swap(mut first, mut second) }   // day first
+    if !date(k, first, second, w.text[w.m.start(3)..w.m.end(3)], false, false, mut w.out) { w.same() }
+}
+
+/// 15.11.2026: dates written with full stops put the day first.
+fn dot_date(d: Data, mut w: Work) {
+    let k = d.chars
+    let day = w.count(k, 1)
+    let number = w.count(k, 2)
+    if number > 12 && 12 >= day { std.mem.swap(mut day, mut number) }
+    if !date(k, number, day, w.text[w.m.start(3)..w.m.end(3)], false, false, mut w.out) { w.same() }
+}
+
+/// "March 20" as written, "March 20th" and "March 20, 2026" with the ordinal.
+fn month_day(d: Data, mut w: Work) {
+    let k = d.chars
+    let plain = !w.m.has(3) && !w.m.has(4)
+    if !date(k, month_number(d, w.group(1)), w.count(k, 2), maybe(w.text, w.m, 4), false, plain, mut w.out) { w.same() }
+}
+
+/// "22 February", "5 Jan. 2026". The stop after a short month name is dropped; any other one ends the sentence.
+fn day_month(d: Data, mut w: Work) {
+    let k = d.chars
+    let number = month_number(d, w.group(2))
+    if !date(k, number, w.count(k, 1), maybe(w.text, w.m, 4), true, false, mut w.out) {
+        w.same()
+        return
+    }
+    if w.m.has(3) && starts_with(w.group(2), month(number)) && w.m.len(2) == month(number).len() { w.say(". ") }
+}
+
+/// "3-17 November" and "November 3-17".
+fn days_of_month(d: Data, mut w: Work, name: u64, from: u64, to: u64) {
+    let k = d.chars
+    let first = w.count(k, from)
+    let second = w.count(k, to)
+    if first < 1 || first > 31 || second < 1 || second > 31 {
+        w.same()
+        return
+    }
+    let full = month(month_number(d, w.group(name)))
+    w.out.push(' ')
+    if name == 1 {
+        w.say(full)
+        w.out.push(' ')
+        ordinal(first, mut w.out)
+        w.say(" to ")
+        ordinal(second, mut w.out)
+    } else {
+        w.say("the ")
+        ordinal(first, mut w.out)
+        w.say(" to the ")
+        ordinal(second, mut w.out)
+        w.say(" of ")
+        w.say(full)
+    }
+    if w.m.has(4) {
+        w.out.push(' ')
+        year(w.count(k, 4), mut w.out)
+    }
+    w.out.push(' ')
+}
+
+fn month_days(d: Data, mut w: Work) { days_of_month(d, mut w, 1, 2, 3) }
+fn days_month(d: Data, mut w: Work) { days_of_month(d, mut w, 3, 1, 2) }
+
+// ---- telephone numbers, versions, codes ----
+
+fn long_phone(d: Data, mut w: Work) { phone_groups(d, mut w, 4) }
+fn short_phone(d: Data, mut w: Work) { phone_groups(d, mut w, 2) }
+
+/// A telephone number: its groups digit by digit, with a short break between them.
+fn phone_groups(d: Data, mut w: Work, groups: u64) {
+    let any = false
+    w.out.push(' ')
+    for g in 1..=groups {
+        if w.m.len(g) == 0 { continue }
+        if any { w.say(", ") }
+        any = true
+        let group = w.text[w.m.start(g)..w.m.end(g)]
+        if group.len() == 3 && group[0] == '8' && group[1] == '0' && group[2] == '0' { w.say("eight hundred") } else { digits(d.chars, group, "oh", mut w.out) }
+    }
+    w.out.push(' ')
+}
+
+/// The parts of `text[from..to]` that `mark` stands between.
+fn parted(text: [u32], from: u64, to: u64, mark: u32) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let start = from
+    for i in from..=to {
+        if i == to || text[i] == mark {
+            out.push(Run { from: start, to: i })
+            start = i + 1
+        }
+    }
+    move out
+}
+
+fn version(d: Data, mut w: Work) {
+    let k = d.chars
+    w.out.push(' ')
+    if w.m.has(1) {
+        w.spelled_group(1)
+        w.out.push(' ')
+    }
+    let parts = parted(w.text, w.m.start(2), w.m.end(2), '.')
+    for i in 0..parts.len() {
+        if i > 0 { w.say(" point ") }
+        version_part(k, w.text[parts[i].from..parts[i].to], mut w.out)
+    }
+    if w.m.has(3) {
+        w.say(" dash ")
+        number_words(k, w.text[w.m.start(3)..w.m.end(3)], mut w.out)
+    }
+    w.out.push(' ')
+}
+
+fn v_version(d: Data, mut w: Work) {
+    let k = d.chars
+    w.out.push(' ')
+    w.spelled_group(1)
+    w.out.push(' ')
+    cardinal_text(k, w.text[w.m.start(2)..w.m.end(2)], mut w.out)
+    w.say(" point ")
+    minor(k, w.text[w.m.start(3)..w.m.end(3)], mut w.out)
+    w.out.push(' ')
+}
+
+/// A number after a word that means a version: its parts are read as whole numbers ("Python three point twelve").
+fn named_version(d: Data, mut w: Work) {
+    let k = d.chars
+    w.keep(1)
+    w.keep(2)
+    cardinal_text(k, w.text[w.m.start(3)..w.m.end(3)], mut w.out)
+    w.say(" point ")
+    minor(k, w.text[w.m.start(4)..w.m.end(4)], mut w.out)
+    if w.m.has(5) {
+        w.keep(5)
+        cardinal_text(k, w.text[w.m.start(6)..w.m.end(6)], mut w.out)
+        w.say(" point ")
+        minor(k, w.text[w.m.start(7)..w.m.end(7)], mut w.out)
+    }
+    w.out.push(' ')
+}
+
+/// A group that mixes letters and digits: the letters are named, the digits read one by one.
+fn alnum(k: Chars, group: [u32], zero: str, mut out: Vec<u32>) {
+    let i: u64 = 0
+    let any = false
+    while i < group.len() {
+        let to = i
+        if ascii_letter(group[i]) {
+            while to < group.len() && ascii_letter(group[to]) { to += 1 }
+            if any { out.push(' ') }
+            out.push(SPELL)
+            copy(mut out, group[i..to])
+            out.push(END)
+        } else if k.is_decimal(group[i]) {
+            while to < group.len() && k.is_decimal(group[to]) { to += 1 }
+            if any { out.push(' ') }
+            digits(k, group[i..to], zero, mut out)
+        } else {
+            i += 1
+            continue
+        }
+        any = true
+        i = to
+    }
+}
+
+/// Groups of digits with a short break between them. Small numbers stay numbers: 9-1-1.
+fn digit_groups(k: Chars, text: [u32], groups: [Run], zero: str, mut out: Vec<u32>) {
+    let small = true
+    for g in groups { if g.len() > 2 || !short_number(text[g.from..g.to]) { small = false } }
+    for i in 0..groups.len() {
+        if i > 0 { say(mut out, " , ") }
+        let group = text[groups[i].from..groups[i].to]
+        if small { cardinal(value(k, group), mut out) } else { digits(k, group, zero, mut out) }
+    }
+}
+
+fn all_digits(text: [u32]) -> bool {
+    for c in text { if !ascii_digit(c) { return false } }
+    true
+}
+
+fn any_digit(text: [u32]) -> bool {
+    for c in text { if ascii_digit(c) { return true } }
+    false
+}
+
+/// Digits and then letters: "10MB".
+fn digits_then_letters(text: [u32]) -> bool {
+    let i: u64 = 0
+    while i < text.len() && ascii_digit(text[i]) { i += 1 }
+    if i == 0 || i == text.len() { return false }
+    for j in i..text.len() { if !ascii_letter(text[j]) { return false } }
+    true
+}
+
+/// Digits and then "s", "st", "nd", "rd" or "th": "16s", "2nd".
+fn digits_then_ending(text: [u32]) -> bool {
+    let i: u64 = 0
+    while i < text.len() && ascii_digit(text[i]) { i += 1 }
+    if i == 0 { return false }
+    let tail = text[i..]
+    for ending in ["s", "st", "nd", "rd", "th"] { if starts_with(tail, ending) && tail.len() == ending.len() { return true } }
+    false
+}
+
+/// Codes written with hyphens: AB-4471-Z, 91-220-0017, #A7-4419. Writes the words and says true, or says
+/// false for what is no code: "well-known", "10-15", "COVID-19", "5-year".
+fn code_words(d: Data, mut w: Work) -> bool {
+    let k = d.chars
+    let from = w.m.start(2)
+    let to = w.m.end(2)
+    if !any_digit(w.text[from..to]) { return false }                 // well-known, Wi-Fi
+    let groups = parted(w.text, from, to, '-')
+    // Each group: digits, mixed, upper case, or lower case.
+    let kinds: Vec<u8> = []
+    let digits_only = true
+    for g in groups {
+        let text = w.text[g.from..g.to]
+        let kind: u8 = if all_digits(text) { 'd' } else if any_digit(text) { 'm' } else if all_capitals(text) { 'u' } else { 'l' }
+        if kind != 'd' { digits_only = false }
+        kinds.push(kind)
+    }
+    let head = if w.m.has(1) { " number " } else { " " }
+    if digits_only {
+        if groups.len() == 2 {
+            let years = true
+            let zero = false
+            let least: u64 = 4
+            for g in groups {
+                let text = w.text[g.from..g.to]
+                if !(text.len() == 4 && value(k, text) >= 1000 && value(k, text) <= 2100) { years = false }
+                if text.len() > 1 && text[0] == '0' { zero = true }
+                least = std.num.min(least, text.len())
+            }
+            let kind = identifier(d, w.text, w.m.start(0))
+            if !(w.m.has(1) || zero || (least >= 4 && !years) || kind == SAYS_STRONG || kind == SAYS_PIN) { return false }   // 10-15 and 2019-2021 are ranges
+        }
+        w.say(head)
+        digit_groups(k, w.text, groups, "zero", mut w.out)
+        return true
+    }
+    let first = w.text[groups[0].from..groups[0].to]
+    if groups.len() == 2 && kinds[1] == 'd' && kinds[0] != 'm' {
+        let figure = w.text[groups[1].from..groups[1].to]
+        if (kinds[0] == 'l' && first.len() > 1) || reads_as_word(d, first) { return false }   // pre-2020, COVID-19, SAVE-20
+        w.say(head)
+        w.spelled(first)
+        if short_number(figure) {
+            w.out.push(' ')
+            cardinal_text(k, figure, mut w.out)                      // B-12, KX-300
+        } else {
+            w.say(" , ")
+            digits(k, figure, "zero", mut w.out)
+        }
+        return true
+    }
+    if groups.len() == 2 && kinds[0] == 'd' && (kinds[1] == 'l' || groups[1].len() == 1 || digits_then_letters(w.text[groups[1].from..groups[1].to])) {
+        return false                                                 // 5-year, 3-D, 5-10MB
+    }
+    let capital = false
+    let small = false
+    for i in 0..groups.len() {
+        let text = w.text[groups[i].from..groups[i].to]
+        if (kinds[i] == 'l' && text.len() > 2) || (kinds[i] == 'm' && digits_then_ending(text)) { return false }   // 20-year-old, F-16s
+        if kinds[i] == 'l' || kinds[i] == 'm' { small = true }
+        for c in text { if ascii_upper(c) { capital = true } }
+    }
+    if !capital && small { return false }                            // 3-in-1, 50s-60s
+    w.say(head)
+    for i in 0..groups.len() {
+        let text = w.text[groups[i].from..groups[i].to]
+        if i > 0 { w.say(" , ") }
+        if kinds[i] == 'd' {
+            digits(k, text, "zero", mut w.out)
+        } else if kinds[i] == 'm' {
+            alnum(k, text, "zero", mut w.out)
+        } else if (text.len() > 3 && d.is_word_text(text, true, "")) || text.len() > 5 {
+            copy(mut w.out, text)
+        } else {
+            w.spelled(text)
+        }
+    }
+    true
+}
+
+fn code(d: Data, mut w: Work) {
+    if code_words(d, mut w) { w.out.push(' ') } else { w.same() }
+}
+
+/// 2/3/4: digits with slashes that are no date.
+fn slashed(d: Data, mut w: Work) {
+    let groups = parted(w.text, w.m.start(1), w.m.end(1), '/')
+    w.out.push(' ')
+    digit_groups(d.chars, w.text, groups, "zero", mut w.out)
+    w.out.push(' ')
+}
+
+/// Digits written in groups with spaces: a telephone number, a card or tracking number, or a large number
+/// with spaces between the thousands.
+fn grouped(d: Data, mut w: Work) {
+    let k = d.chars
+    let plus = w.m.has(1)
+    let lead = w.m.has(2)
+    let trail = w.m.has(4)
+    let core = parted(w.text, w.m.start(3), w.m.end(3), ' ')
+    // "IN 2019 150 ..." in capitals: the word before is no part of the number.
+    let word_before = lead && d.rules.capital_words.has_chars(k, w.group(2), false)
+    if word_before {
+        lead = false
+        trail = false
+    }
+    let kind = identifier(d, w.text, w.m.start(0))
+    let pure = true
+    let figures: u64 = 0
+    for part in core {
+        if !all_digits(w.text[part.from..part.to]) { pure = false }
+        figures += part.len()
+    }
+    let first = w.text[core[0].from..core[0].to]
+    if pure && !plus && !lead {
+        let end = w.m.end(0)
+        let is_amount = counted(d, w.text, end) || d.rules.p.unit_after.matches(k, w.text[end..], mut w.inner)
+        let threes = true
+        let long = false
+        for i in 0..core.len() {
+            if i > 0 && core[i].len() != 3 { threes = false }
+            if core[i].len() > 2 { long = true }
+        }
+        let last = w.text[core[core.len() - 1].from..core[core.len() - 1].to]
+        let round = last.len() == 3 && last[0] == '0' && last[1] == '0' && last[2] == '0'
+        if kind == SAYS_NOTHING && first[0] != '0' && first.len() <= 3 && threes && (round || (is_amount && core.len() > 2)) {
+            // 1 000 000: the number rules read it.
+            if word_before {
+                w.keep(2)
+                w.out.push(' ')
+            }
+            for i in w.m.start(3)..w.m.end(3) { w.out.push(if w.text[i] == ' ' { ',' } else { w.text[i] }) }
+            if word_before && w.m.has(4) {
+                w.out.push(' ')
+                w.keep(4)
+            }
+            return
+        }
+        if !(kind != SAYS_NOTHING || (first.len() > 1 && first[0] == '0') || (core.len() > 2 && long)) {
+            w.same()
+            return
+        }
+    } else if !pure && !lead && !plus && kind == SAYS_NOTHING {
+        w.same()
+        return
+    }
+    let zero = if plus || kind == SAYS_PHONE || (pure && first[0] == '0' && figures >= 10) { "oh" } else { "zero" }
+    if word_before {
+        w.keep(2)
+        w.out.push(' ')
+    }
+    w.say(if plus { " plus " } else { " " })
+    if lead {
+        w.spelled_group(2)
+        w.say(" , ")
+    }
+    if pure {
+        digit_groups(k, w.text, core, zero, mut w.out)
+    } else {
+        for i in 0..core.len() {
+            if i > 0 { w.say(" , ") }
+            let part = w.text[core[i].from..core[i].to]
+            if all_digits(part) { digits(k, part, zero, mut w.out) } else { alnum(k, part, zero, mut w.out) }
+        }
+    }
+    if trail {
+        w.say(" , ")
+        w.spelled_group(4)
+    }
+    w.out.push(' ')
+    if word_before && w.m.has(4) {
+        w.out.push(' ')
+        w.keep(4)
+    }
+}
+
+// ---- the rest ----
+
+fn dimensions(d: Data, mut w: Work) {
+    w.out.push(' ')
+    pairs(w.count(d.chars, 1), mut w.out)
+    w.say(" by ")
+    pairs(w.count(d.chars, 2), mut w.out)
+    w.out.push(' ')
+}
+
+/// What a row of the chat table says: words, and letters to name after a "*".
+fn chat_words(said: [u8], mut out: Vec<u32>) {
+    let i: u64 = 0
+    let any = false
+    while i < said.len() {
+        if is_blank(said[i]) {
+            i += 1
+            continue
+        }
+        let to = i
+        while to < said.len() && !is_blank(said[to]) { to += 1 }
+        if any { out.push(' ') }
+        any = true
+        if said[i] == '*' {
+            out.push(SPELL)
+            say_bytes(mut out, said[i + 1..to])
+            out.push(END)
+        } else {
+            copy(mut out, chars_of(said[i..to]))
+        }
+        i = to
+    }
+}
+
+/// Chat spellings that contain a digit or a slash: gr8, b4, 2day.
+fn chat_form(d: Data, mut w: Work) {
+    let row = d.rules.chat.find_chars(d.chars, w.group(0), true)
+    if row == NONE {
+        w.same()
+        return
+    }
+    w.out.push(' ')
+    let said = d.rules.chat_rows[row.to_u64()]
+    if is(said, "-") { return }
+    chat_words(said, mut w.out)
+    w.out.push(' ')
+}
+
+/// "the 90s", "the 1990s".
+fn decade(d: Data, mut w: Work) {
+    let n = w.count(d.chars, 1)
+    w.out.push(' ')
+    if w.m.len(1) == 4 { year(n, mut w.out) } else { cardinal(n, mut w.out) }
+    make_plural(mut w.out)
+    w.out.push(' ')
+}
+
+fn ordinal_number(d: Data, mut w: Work) {
+    w.out.push(' ')
+    ordinal_text(d.chars, w.text[w.m.start(1)..w.m.end(1)], mut w.out)
+    w.out.push(' ')
+}
+
+fn resolution(d: Data, mut w: Work) {
+    w.out.push(' ')
+    pairs(w.count(d.chars, 1), mut w.out)
+    w.out.push(' ')
+    w.spelled_group(2)
+    w.out.push(' ')
+}
+
+fn percent(d: Data, mut w: Work) {
+    w.out.push(' ')
+    number_words(d.chars, w.text[w.m.start(1)..w.m.end(1)], mut w.out)
+    w.say(" percent ")
+}
+
+/// A number and its unit: "5 km", "2.5 kg", "10-15 cm".
+fn measure(d: Data, mut w: Work) {
+    let k = d.chars
+    let unit = w.group(3)
+    let row = unit_row(d, unit)
+    let after = w.m.end(3)
+    if row == NONE || (unit.len() == 1 && after < w.text.len() && (w.text[after] == '-' || w.text[after] == '\'' || w.text[after] == '/')) {
+        w.same()
+        return
+    }
+    let names = d.rules.unit_rows[row.to_u64()]
+    if w.m.has(2) {
+        let lower: Vec<u32> = []
+        decimal_comma(k, w.group(1), mut lower)
+        let upper: Vec<u32> = []
+        decimal_comma(k, w.group(2), mut upper)
+        w.out.push(' ')
+        number_words(k, lower, mut w.out)
+        w.say(" to ")
+        number_words(k, upper, mut w.out)
+        w.out.push(' ')
+        copy(mut w.out, names.many)
+        w.out.push(' ')
+        return
+    }
+    measured(d, w.text[w.m.start(1)..w.m.end(1)], "", names.one, names.many, mut w.out)
+}
+
+/// "2 1/2": two and a half.
+fn mixed_fraction(d: Data, mut w: Work) {
+    let k = d.chars
+    let top = w.count(k, 2)
+    let bottom = w.count(k, 3)
+    if top == 0 || top >= bottom {
+        w.same()
+        return
+    }
+    w.out.push(' ')
+    number_words(k, w.text[w.m.start(1)..w.m.end(1)], mut w.out)
+    w.say(" and ")
+    fraction_words(top, bottom, true, mut w.out)
+    w.out.push(' ')
+}
+
+fn classic_fraction(bottom: u64) -> bool {
+    bottom == 2 || bottom == 3 || bottom == 4 || bottom == 5 || bottom == 6 || bottom == 8 || bottom == 10 || bottom == 16 || bottom == 32 || bottom == 64
+        || bottom == 100
+}
+
+/// "14/03", "12/10" as a day of the year: writes it and says true, or says false when it is a fraction.
+fn short_date(d: Data, mut w: Work) -> bool {
+    let k = d.chars
+    if w.m.len(1) > 2 || w.m.len(2) > 2 { return false }
+    let first = w.count(k, 1)
+    let second = w.count(k, 2)
+    let before = words_before(k, w.text, w.m.start(0), 4)
+    let on_card = false
+    for word in before { if is(word, "card") { on_card = true } }
+    if first >= 1 && first <= 12 && second >= 20 && second <= 49 && on_card {
+        w.out.push(' ')
+        w.say(month(first))
+        w.out.push(' ')
+        year(2000 + second, mut w.out)                               // a card that expires 08/27
+        w.out.push(' ')
+        return true
+    }
+    let after_date_word = before.len() > 0 && d.rules.date_before.has(before[before.len() - 1])
+    let after_on = before.len() > 0 && is(before[before.len() - 1], "on")
+    let classic = first < second && classic_fraction(second)       // 1/2, 3/4, 7/10
+    let zero = (w.m.len(1) == 2 && w.text[w.m.start(1)] == '0') || (w.m.len(2) == 2 && w.text[w.m.start(2)] == '0')
+    if !(zero || (first > 12 && first <= 31 && second <= 12 && !(first == 24 && second == 7)) || (after_date_word && (!classic || after_on))
+            || (w.dated && !classic && first != second)) {
+        return false
+    }
+    if first > 12 || (w.day_first && second <= 12) { std.mem.swap(mut first, mut second) }   // day first
+    date(k, first, second, w.text[0..0], false, false, mut w.out)
+}
+
+fn fraction(d: Data, mut w: Work) {
+    let k = d.chars
+    if short_date(d, mut w) { return }
+    let top_text = w.text[w.m.start(1)..w.m.end(1)]
+    let bottom_text = w.text[w.m.start(2)..w.m.end(2)]
+    let top = bounded(k, top_text)
+    let bottom = bounded(k, bottom_text)
+    w.out.push(' ')
+    if (top == 24 && bottom == 7) || same_number(k, top_text, bottom_text) {
+        cardinal_text(k, top_text, mut w.out)                        // twenty four seven, fifty fifty
+        w.out.push(' ')
+        cardinal_text(k, bottom_text, mut w.out)
+    } else if top == 0 || top >= 100 || bottom <= 1 || bottom > 100 {
+        cardinal_text(k, top_text, mut w.out)
+        w.say(" over ")
+        cardinal_text(k, bottom_text, mut w.out)
+    } else {
+        fraction_words(top, bottom, false, mut w.out)
+    }
+    w.out.push(' ')
+}
+
+fn year_range(d: Data, mut w: Work) {
+    w.out.push(' ')
+    year(w.count(d.chars, 1), mut w.out)
+    w.say(" to ")
+    year(w.count(d.chars, 2), mut w.out)
+    w.out.push(' ')
+}
+
+/// "1939-45" is nineteen thirty nine to forty five; "1984-12" (lower) is no range of years.
+fn short_years(d: Data, mut w: Work) {
+    let k = d.chars
+    let first = w.count(k, 1)
+    let last = w.count(k, 2)
+    w.out.push(' ')
+    if last <= first % 100 {
+        number_words(k, w.text[w.m.start(1)..w.m.end(1)], mut w.out)
+        w.say(" to ")
+        number_words(k, w.text[w.m.start(2)..w.m.end(2)], mut w.out)
+    } else {
+        year(first, mut w.out)
+        w.say(" to ")
+        if last < 10 { w.say("oh ") }
+        cardinal(last, mut w.out)
+    }
+    w.out.push(' ')
+}
+
+/// "10-15": ten to fifteen.
+fn range(d: Data, mut w: Work) {
+    let k = d.chars
+    let same = w.m.len(1) == w.m.len(2)
+    if same { for i in 0..w.m.len(1) { if w.text[w.m.start(1) + i] != w.text[w.m.start(2) + i] { same = false } } }
+    w.out.push(' ')
+    number_words(k, w.text[w.m.start(1)..w.m.end(1)], mut w.out)
+    if !same { w.say(" to") }
+    w.out.push(' ')
+    number_words(k, w.text[w.m.start(2)..w.m.end(2)], mut w.out)
+    w.out.push(' ')
+}
+
+fn times_x(d: Data, mut w: Work) {
+    w.out.push(' ')
+    number_words(d.chars, w.text[w.m.start(1)..w.m.end(1)], mut w.out)
+    w.say(" times ")
+}

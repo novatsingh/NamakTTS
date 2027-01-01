@@ -1,0 +1,33 @@
+// NamakTTS 0.4 Natural. The scheduler uses UTF-8 byte offsets so an entire recorded
+// sentence always belongs to one worker. A line break explicitly ends a job.
+// Sentence mode also recognizes . ? ! followed by whitespace and a capital.
+// A period within a decimal, short abbreviation or initial stays attached.
+fn main() {
+    let t = read(0);
+    var start = 0;
+    var word = 0;
+    var stop = 0;
+    for i in 0..len(t) {
+        let x = t[i];
+        if x == 10 {
+            if i > start { print(start); print(i); }
+            start = i+1;
+            word = 0;
+            stop = 0;
+        } else {
+            if x == 32 || x == 9 || x == 13 {
+                word = 0;
+                if stop == 1 { stop = 2; }
+            } else {
+                if stop == 2 && x >= 65 && x <= 90 {
+                    if i > start { print(start); print(i); }
+                    start = i;
+                }
+                stop = 0;
+                if x == 33 || x == 63 || (x == 46 && word > 3) { stop = 1; }
+                word = word + 1;
+            }
+        }
+    }
+    if start < len(t) { print(start); print(len(t)); }
+}

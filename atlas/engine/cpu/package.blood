@@ -1,0 +1,9 @@
+Package {
+    name: "voca"
+    entry: "voca.main"
+    ffi: Ffi {
+        symbols: ["cblas_sgemm", "BLASSetThreading", "voca_mul16", "voca_mul32", "voca_narrow", "vDSP_DFT_zrop_CreateSetup", "vDSP_DFT_Execute"]
+        macos: Link { c_sources: ["matrix.c"], frameworks: ["Accelerate"] }
+        linux: Link { c_sources: ["x86.c"], libs: ["m"] }
+    }
+}

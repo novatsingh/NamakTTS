@@ -1,0 +1,213 @@
+/// The student's frame side: token states and durations to each frame's pitch and filters, two frames at a time
+/// and with no attention, so a pair of frames only sees the few pairs either side of it.
+namespace voca
+
+/// Pairs a step works on together.
+const GROUP: u64 = 64
+
+/// Numbers the student gives for one frame: the two filters and the pitch.
+const EACH: u64 = HARMONIC + HISS + 1
+
+/// A pair's starting state: what its first frame's token gives, what its second frame's token gives, and the
+/// six numbers that say where the two frames lie.
+fn seat(first: [f32], second: [f32], told: [f32], place: [f32], mut row: [f32]) {
+    let c = row.len()
+    assert first.len() == c && second.len() == c && told.len() == 6 && place.len() == 6 * c
+    for ch in 0..c { row[ch] = first[ch] + second[ch] }
+    for j in 0..6 {
+        let by = place[j * c..(j + 1) * c]
+        let k = told[j]
+        for ch in 0..c { row[ch] += k * by[ch] }
+    }
+}
+
+/// The rows of one channel's convolution that have three rows either side: `x` holds three more than `to`
+/// at each end.
+fn inner(x: [f32], w: [f32], bias: f32, mut to: [f32]) {
+    let n = to.len()
+    assert x.len() == n + 6 && w.len() == 7
+    let (a, b, c, d, e, f, g) = (w[0], w[1], w[2], w[3], w[4], w[5], w[6])
+    let (x0, x1, x2, x3, x4, x5, x6) = (x[0..n], x[1..n + 1], x[2..n + 2], x[3..n + 3], x[4..n + 4], x[5..n + 5], x[6..n + 6])
+    for r in 0..n { to[r] = bias + x0[r] * a + x1[r] * b + x2[r] * c + x3[r] * d + x4[r] * e + x5[r] * f + x6[r] * g }
+}
+
+/// One channel's convolution over seven rows. It sees nothing beyond the ends.
+fn near(x: [f32], w: [f32], bias: f32, mut y: [f32]) {
+    let n = x.len()
+    assert y.len() == n && w.len() == 7
+    for edge in 0..std.num.min(n, 6) {
+        // The first three rows and the last three, or all of fewer than seven.
+        let r = if edge < 3 || n < 7 { edge } else { n - 6 + edge }
+        let sum = bias
+        for tap in 0..7 { if r + tap >= 3 && r + tap < n + 3 { sum += x[r + tap - 3] * w[tap] } }
+        y[r] = sum
+    }
+    if n > 6 { inner(x, w, bias, mut y[3..n - 3]) }
+}
+
+fn relu16_all(mut xs: [f16]) {
+    for i in 0..xs.len() / 8 { store16x8(std.simd.f16x8.max(lanes16(xs, i * 8), all16(0.0)), mut xs, i * 8) }
+}
+
+fn relu_all(mut xs: [f32]) {
+    for i in 0..xs.len() { xs[i] = xs[i].max(0.0) }
+}
+
+/// One row of the convolution over seven rows `x`, a channel after another.
+fn near_row(x: [f32], w: [f32], b: [f32], mut y: [f32]) {
+    let c = y.len()
+    assert x.len() == 7 * c && w.len() == 7 * c && b.len() == c
+    for j in 0..c / 8 {
+        let sum = lanes8(b, j * 8)
+        for tap in 0..7 { sum = mla8(lanes8(x, tap * c + j * 8), lanes8(w, tap * c + j * 8), sum) }
+        sum.store_slice(mut y, j * 8)
+    }
+    for ch in c / 8 * 8..c {
+        let sum = b[ch]
+        for tap in 0..7 { sum = std.f32.fma(x[tap * c + ch], w[tap * c + ch], sum) }
+        y[ch] = sum
+    }
+}
+
+/// One step for the pairs `first..n` in the model's own 32-bit numbers, in rows. It reads the three before them.
+fn Exact.step(mut s: Exact, c: u64, wide: u64, by: Step, first: u64, n: u64) needs { Blas, Matrix } {
+    let seen = if first > HALO { first - HALO } else { 0 }
+    copy(s.x[seen * c..n * c], mut s.u[(HALO + seen) * c..])
+    zero(mut s.u[(HALO + n) * c..(2 * HALO + n) * c])
+    for tile in 0..(n - first + GROUP - 1) / GROUP {
+        let from = first + tile * GROUP
+        let rows = std.num.min(GROUP, n - from)
+        for i in 0..rows { near_row(s.u[(from + i) * c..(from + i + 7) * c], by.near.w, by.near.b, mut s.y[i * c..(i + 1) * c]) }
+        norm_rows(s.y[0..rows * c], by.norm, mut s.t)
+        times(rows, by.up, s.t, c, mut s.wide, wide)
+        relu_all(mut s.wide[0..rows * wide])
+        times(rows, by.down, s.wide, wide, mut s.y, c)
+        add(s.y[0..rows * c], mut s.x[from * c..])
+    }
+}
+
+/// The same with the products in 16-bit numbers, in lines.
+fn Space.step(mut s: Space, by: Step, n: u64) needs { Matrix } {
+    let c = s.size.c
+    let wide = s.size.wide
+    let line = s.line
+    let blocks = (n + BLOCK - 1) / BLOCK
+    for ch in 0..c {
+        let w = [by.near.w[tap * c + ch] for tap in 0..7]
+        near(s.x[ch * line..ch * line + n], w, by.near.b[ch], mut s.out[ch * line..ch * line + n])
+    }
+    norm16(s.out, line, n, by.norm, mut s.room, mut s.t16, line)
+    for chunk in 0..(n + CHUNK - 1) / CHUNK {
+        let from = chunk * CHUNK
+        let some = std.num.min(blocks - from / BLOCK, CHUNK / BLOCK)
+        times16(some, c, 1, wide, s.t16[from..], line, by.up.w16, wide, .Some(by.up.b16), mut s.wide16, CHUNK, .Lines)
+        relu16_all(mut s.wide16)
+        times16(some, wide, 1, c, s.wide16, CHUNK, by.down.w16, c, .Some(by.down.b16), mut s.o16[from..], line, .Lines)
+    }
+    for ch in 0..c { add16(s.o16[ch * line..ch * line + n], mut s.x[ch * line..]) }
+}
+
+/// What each token gives and where each frame lies, for the tokens whose durations are given. Returns their
+/// number of frames.
+fn Frames.lay(mut f: Frames, c: u64, by: Student, encoded: [f32], durations: [u32]) -> u64 needs { Blas, Matrix } {
+    let tokens = durations.len()
+    times(tokens, by.first, encoded, c, mut f.given, c)
+    times(tokens, by.second, encoded, c, mut f.given[MOST_TOKENS * c..], c)
+    let n: u64 = 0
+    for i in 0..tokens {
+        let d = durations[i].to_u64()
+        assert n + d <= MOST_FRAMES
+        for o in 0..d {
+            f.owner[n + o] = i.to_u32()
+            // How far through its token the frame is, how far from its end, and how long the token is.
+            let along = (o.to_f32() + 0.5) / d.to_f32()
+            f.told[3 * (n + o)] = along
+            f.told[3 * (n + o) + 1] = 1.0 - along
+            f.told[3 * (n + o) + 2] = d.to_f64().log1p().to_f32() / 4.0
+        }
+        n += d
+    }
+    for j in 0..3 { f.told[3 * n + j] = 0.0 }
+    n
+}
+
+/// Works out the first `most` frames of a sentence from its tokens' states and durations, and as many more as
+/// those depend on: each step sees three pairs either side, so a pair is right once three pairs for every step
+/// follow it. Returns the number of frames the sentence has. Without `whole` the tokens are only the sentence's
+/// first ones, enough for those frames, and `carry` has to follow.
+fn Frames.pairs(mut f: Frames, c: u64, by: Student, encoded: [f32], durations: [u32], most: u64, whole: bool) -> u64 needs { Blas, Matrix } {
+    let n = f.lay(c, by, encoded, durations)
+    let line = f.space.line
+    // An odd sentence's last pair has no second frame, which then gives nothing.
+    let pairs = std.num.min(if whole { (n + 1) / 2 } else { n / 2 }, (most.saturating_add(1) / 2).saturating_add(3 * by.steps.len() + 1))
+    f.seats(c, by, n, 0, pairs)
+    let steps = by.steps.len()
+    f.reached = 0
+    match std.mem.take(mut f.space.exact) {
+        .Some(e) => {
+            // Stopping short of the end, each step's last six rows that are still right are kept, for `carry`.
+            assert whole || pairs >= 3 * steps + 3
+            if (pairs < (n + 1) / 2 || !whole) && pairs >= 3 * steps + 3 { f.reached = pairs }
+            copy(f.acoustic[0..pairs * c], mut e.x)
+            for s in 0..steps {
+                let top = pairs - 3 * s
+                if f.reached > 0 { copy(e.x[(top - 6) * c..top * c], mut f.kept[s * 6 * c..]) }
+                e.step(c, by.ff, by.steps[s], 0, pairs)
+            }
+            norm_rows(e.x[0..pairs * c], by.norm, mut f.acoustic)
+            f.space.exact = .Some(move e)
+        }
+        .None => {
+            to_lines(f.acoustic, c, pairs, mut f.space.x, line)
+            for step in by.steps { f.space.step(step, pairs) }
+            norm(f.space.x, line, pairs, by.norm, mut f.space.room, mut f.space.out)
+            to_rows(f.space.out, line, c, pairs, mut f.acoustic)
+        }
+    }
+    f.give(c, by, n, 0, pairs)
+    n
+}
+
+/// The starting states of the pairs `from..upto` of a sentence of `n` frames, into `f.acoustic`.
+fn Frames.seats(mut f: Frames, c: u64, by: Student, n: u64, from: u64, upto: u64) {
+    let none = Vec.filled<f32>(c, 0.0)
+    for i in from..upto {
+        let a = f.owner[2 * i].to_u64() * c
+        let b = (MOST_TOKENS + f.owner[std.num.min(2 * i + 1, n - 1)].to_u64()) * c
+        seat(f.given[a..a + c], if 2 * i + 1 < n { f.given[b..b + c] } else { none[0..c] }, f.told[6 * i..6 * i + 6], by.place.w, mut f.acoustic[i * c..(i + 1) * c])
+    }
+}
+
+/// The frames of the pairs `from..upto` from their final states in `f.acoustic`. The filters are fine-grained,
+/// so they are worked out in 32 bits.
+fn Frames.give(mut f: Frames, c: u64, by: Student, n: u64, from: u64, upto: u64) needs { Blas, Matrix } {
+    times(upto - from, by.out, f.acoustic[from * c..], c, mut f.both[2 * from * EACH..], 2 * EACH)
+    for t in 2 * from..std.num.min(n, 2 * upto) {
+        let at = t * EACH
+        copy(f.both[at..at + HARMONIC], mut f.harmonic[t * HARMONIC..])
+        copy(f.both[at + HARMONIC..at + HARMONIC + HISS], mut f.noise[t * HISS..])
+        f.prosody[t] = f.both[at + EACH - 1]
+    }
+}
+
+/// The rest of a sentence of `n` frames after `pairs` stopped at `f.reached` pairs. A pair that far in is wrong
+/// after the first step, the three before it after the second, and so on: each step is done again from where
+/// it went wrong, reading the six rows before that from what `pairs` kept, and no further back.
+fn Frames.carry(mut f: Frames, c: u64, by: Student, n: u64) needs { Blas, Matrix } {
+    let pairs = (n + 1) / 2
+    let reached = f.reached
+    let steps = by.steps.len()
+    f.reached = 0
+    f.seats(c, by, n, reached, pairs)
+    let .Some(e) = std.mem.take(mut f.space.exact) else { return }
+    copy(f.acoustic[reached * c..pairs * c], mut e.x[reached * c..])
+    for s in 0..steps {
+        let top = reached - 3 * s
+        copy(f.kept[s * 6 * c..(s + 1) * 6 * c], mut e.x[(top - 6) * c..])
+        e.step(c, by.ff, by.steps[s], top - 3, pairs)
+    }
+    let right = reached - 3 * steps
+    norm_rows(e.x[right * c..pairs * c], by.norm, mut f.acoustic[right * c..pairs * c])
+    f.space.exact = .Some(move e)
+    f.give(c, by, n, right, pairs)
+}

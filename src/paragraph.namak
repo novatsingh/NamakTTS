@@ -1,0 +1,13 @@
+// NamakTTS 0.4. Preserve phrase context across sentence boundaries.
+// Read the file once and return pairs of UTF-8 byte offsets per paragraph.
+fn main() {
+    let text = read(0);
+    var start = 0;
+    for pos in 0..len(text) {
+        if text[pos] == 10 || text[pos] == 13 {
+            if pos > start { print(start); print(pos); }
+            start = pos + 1;
+        }
+    }
+    if start < len(text) { print(start); print(len(text)); }
+}

@@ -1,0 +1,189 @@
+/// Tables from a spelling to a number, and the spellings of the dictionary.
+namespace front
+
+const FNV_START: u64 = 0xcbf29ce484222325
+const FNV_STEP: u64 = 0x100000001b3
+
+@inline @overflow(wrap) fn mix(h: u64, byte: u64) -> u64 { (h ^ byte) * FNV_STEP }
+
+@overflow(wrap)
+fn hash_bytes(key: [u8]) -> u64 {
+    let h = FNV_START
+    for b in key { h = mix(h, b.to_u64()) }
+    h
+}
+
+/// The hash of `text` written as UTF-8, in lower case with `fold`.
+@overflow(wrap)
+fn hash_chars(k: Chars, text: [u32], fold: bool) -> u64 {
+    let h = FNV_START
+    for raw in text {
+        let c = if fold { k.lower(raw) } else { raw }
+        if c < 128 {
+            h = mix(h, c.to_u64())
+        } else if c < 0x800 {
+            h = mix(mix(h, (192 | c >> 6).to_u64()), (128 | c & 63).to_u64())
+        } else if c < 0x10000 {
+            h = mix(mix(mix(h, (224 | c >> 12).to_u64()), (128 | c >> 6 & 63).to_u64()), (128 | c & 63).to_u64())
+        } else {
+            h = mix(mix(mix(mix(h, (240 | c >> 18).to_u64()), (128 | c >> 12 & 63).to_u64()), (128 | c >> 6 & 63).to_u64()), (128 | c & 63).to_u64())
+        }
+    }
+    h
+}
+
+/// Whether the UTF-8 in `key` spells `text` (in lower case with `fold`).
+fn same_chars(k: Chars, key: [u8], text: [u32], fold: bool) -> bool {
+    let at: u64 = 0
+    for raw in text {
+        let c = if fold { k.lower(raw) } else { raw }
+        if c < 128 {
+            if at >= key.len() || key[at].to_u32() != c { return false }
+            at += 1
+        } else {
+            let size: u64 = if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+            if at + size > key.len() { return false }
+            let got = if size == 2 { (key[at].to_u32() & 31) << 6 | (key[at + 1].to_u32() & 63) } else if size == 3 {
+                (key[at].to_u32() & 15) << 12 | (key[at + 1].to_u32() & 63) << 6 | (key[at + 2].to_u32() & 63)
+            } else {
+                (key[at].to_u32() & 7) << 18 | (key[at + 1].to_u32() & 63) << 12 | (key[at + 2].to_u32() & 63) << 6 | (key[at + 3].to_u32() & 63)
+            }
+            if got != c { return false }
+            at += size
+        }
+    }
+    at == key.len()
+}
+
+/// A table from spellings to numbers. A spelling added twice keeps its last number.
+pub struct Names {
+    /// For each place, where its spelling starts in `keys`, plus one; 0 when the place is free.
+    priv slots: Vec<u32>
+    /// Each spelling: its length in two bytes, its bytes, then its number in four.
+    priv keys: Vec<u8>
+    priv count: u64
+}
+
+pub fn Names.new() -> Names { Names { slots: Vec.filled<u32>(64, 0), keys: [], count: 0 } }
+
+/// A table of the words of `list`, which are parted by spaces, each with its place in the list.
+pub fn Names.of(list: str) -> Names {
+    let n = Names.new()
+    let b: [u8] = list
+    let at: u64 = 0
+    let index: u32 = 0
+    while at < b.len() {
+        while at < b.len() && b[at] == ' ' { at += 1 }
+        let from = at
+        while at < b.len() && b[at] != ' ' { at += 1 }
+        if at > from {
+            n.add(b[from..at], index)
+            index += 1
+        }
+    }
+    move n
+}
+
+pub fn Names.len(n: Names) -> u64 { n.count }
+
+fn Names.key_at(n: Names, record: u64) -> [u8] {
+    let size = std.bytes.load_u16_le(n.keys, record).to_u64()
+    n.keys[record + 2..record + 2 + size]
+}
+
+fn Names.value_at(n: Names, record: u64) -> u32 {
+    let size = std.bytes.load_u16_le(n.keys, record).to_u64()
+    std.bytes.load_u32_le(n.keys, record + 2 + size)
+}
+
+pub fn Names.add(mut n: Names, key: [u8], value: u32) {
+    let mask = n.slots.len() - 1
+    let at = hash_bytes(key) & mask
+    while n.slots[at] != 0 {
+        let record = n.slots[at].to_u64() - 1
+        if std.bytes.eq(n.key_at(record), key) {
+            n.keys.put_u32_le(record + 2 + key.len(), value)
+            return
+        }
+        at = (at + 1) & mask
+    }
+    n.slots[at] = (n.keys.len() + 1).to_u32()
+    n.keys.push_u16_le(key.len().to_u16())
+    n.keys.push_bytes(key)
+    n.keys.push_u32_le(value)
+    n.count += 1
+    if n.count * 2 > n.slots.len() { n.grow() }
+}
+
+fn Names.grow(mut n: Names) {
+    let slots = Vec.filled<u32>(n.slots.len() * 2, 0)
+    let mask = slots.len() - 1
+    let record: u64 = 0
+    while record < n.keys.len() {
+        let key = n.key_at(record)
+        let at = hash_bytes(key) & mask
+        while slots[at] != 0 { at = (at + 1) & mask }
+        slots[at] = (record + 1).to_u32()
+        record += key.len() + 6
+    }
+    n.slots = move slots
+}
+
+/// The number of `key`, or `NONE`.
+pub fn Names.find(n: Names, key: [u8]) -> u32 {
+    let mask = n.slots.len() - 1
+    let at = hash_bytes(key) & mask
+    while n.slots[at] != 0 {
+        let record = n.slots[at].to_u64() - 1
+        if std.bytes.eq(n.key_at(record), key) { return n.value_at(record) }
+        at = (at + 1) & mask
+    }
+    NONE
+}
+
+pub fn Names.has(n: Names, key: [u8]) -> bool { n.find(key) != NONE }
+
+/// The number of the spelling `text`, in lower case with `fold`, or `NONE`.
+pub fn Names.find_chars(n: Names, k: Chars, text: [u32], fold: bool) -> u32 {
+    let mask = n.slots.len() - 1
+    let at = hash_chars(k, text, fold) & mask
+    while n.slots[at] != 0 {
+        let record = n.slots[at].to_u64() - 1
+        if same_chars(k, n.key_at(record), text, fold) { return n.value_at(record) }
+        at = (at + 1) & mask
+    }
+    NONE
+}
+
+pub fn Names.has_chars(n: Names, k: Chars, text: [u32], fold: bool) -> bool { n.find_chars(k, text, fold) != NONE }
+
+/// The dictionary as `pack.py` writes it: 125,000 words, each with its phones. Nothing is read ahead: a word
+/// is looked up in the file's own bytes.
+pub struct Lexicon {
+    priv slots: Vec<u8>
+    /// Each word: its length, its letters, the number of phones, the phones.
+    priv words: Vec<u8>
+}
+
+fn Lexicon.load(raw: [u8]) -> Lexicon {
+    Lexicon { slots: section(raw, SECTION_LEXICON_SLOTS).to_vec(), words: section(raw, SECTION_LEXICON).to_vec() }
+}
+
+/// The phones of `word`, or nothing when the dictionary lacks it.
+pub fn Lexicon.find(l: Lexicon, word: [u8]) -> [u8] {
+    let mask = l.slots.len() / 4 - 1
+    let at = hash_bytes(word) & mask
+    while true {
+        let record = std.bytes.load_u32_le(l.slots, at * 4).to_u64()
+        if record == 0 { break }
+        let size = l.words[record].to_u64()
+        if size == word.len() && std.bytes.eq(l.words[record + 1..record + 1 + size], word) {
+            let phones = record + 1 + size
+            return l.words[phones + 1..phones + 1 + l.words[phones].to_u64()]
+        }
+        at = (at + 1) & mask
+    }
+    l.words[0..0]
+}
+
+pub fn Lexicon.has(l: Lexicon, word: [u8]) -> bool { l.find(word).len() > 0 }

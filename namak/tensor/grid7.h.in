@@ -1,0 +1,27 @@
+// NamakTTS 0.7. A 32-tap noise envelope fits well inside a 256-sample FFT.
+// Restore the 512-sample grid before applying exp and sin/cos. Real values
+// reflect evenly across DC/Nyquist, imaginary values are odd at the edges.
+WIDE static void fill7(const float *x,float *y,float sign){
+    const __m512i a=_mm512_setr_epi32(0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23);
+    const __m512i b=_mm512_add_epi32(a,_mm512_set1_epi32(8));
+    for(int k=0;k<128;k+=16){
+        __m512 r=_mm512_loadu_ps(x+k);
+        __m512 s=_mm512_loadu_ps(x+k+1);
+        __m512 t=k?_mm512_loadu_ps(x+k-1):_mm512_mask_mov_ps(_mm512_castsi512_ps(_mm512_alignr_epi32(_mm512_castps_si512(r),_mm512_castps_si512(r),15)),1,_mm512_set1_ps(sign*x[1]));
+        __m512 u=k==112?_mm512_mask_loadu_ps(_mm512_set1_ps(sign*x[127]),32767,x+k+2):_mm512_loadu_ps(x+k+2);
+        __m512 odd=_mm512_fmsub_ps(r+s,_mm512_set1_ps(.5625f),(t+u)*_mm512_set1_ps(.0625f));
+        _mm512_storeu_ps(y+2*k,_mm512_permutex2var_ps(r,a,odd));
+        _mm512_storeu_ps(y+2*k+16,_mm512_permutex2var_ps(r,b,odd));
+    }
+    y[256]=x[128];y[257]=y[258]=y[259]=0;
+}
+WIDE static void grid7(const float *re,const float *im,float *size,float *c,float *s){
+    _Alignas(64) float r[260],i[260];
+    fill7(re,r,1.f);fill7(im,i,-1.f);
+    namak_roots(260,1.f,r,i,size,c,s);
+}
+uint64_t namaktts_grid7(const float *re,const float *im,float *size,float *c,float *s){
+    if(!namaktts_wide())return 0;
+    grid7(re,im,size,c,s);
+    return 1;
+}

@@ -1,0 +1,22 @@
+// NamakTTS 0.7. Compute interpolation curves and a delayed peak for the
+// transfer of a performance to the centre of a stressed syllable.
+fn main() {
+    for i in 0..1025 {
+        let u = 3072 - 2*i;
+        print(i*i*u);
+    }
+    for i in 0..1025 {
+        let k = 1024-i;
+        print(4*i*k);
+    }
+    for i in 0..1025 {
+        let k = 1024-i;
+        print(3*i*i*k);
+    }
+    // Smooth emphasis envelope. Zero slope at both phrase boundaries.
+    for i in 0..1025 {
+        let k = 1024-i;
+        let v = i*k/16;
+        print(v*v);
+    }
+}

@@ -1,0 +1,46 @@
+// The Blood layer uses separate multiply and add for its window join.
+#pragma clang fp contract(off)
+WIDE static inline __attribute__((always_inline))
+void join3(const float *even,const float *odd,const float*be,const float*bo,float*wave,int n){
+    __m512i a=_mm512_setr_epi32(0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23);
+    __m512i b=_mm512_add_epi32(a,_mm512_set1_epi32(8));
+    for(int i=0;i<n;i+=16){
+        __m512 l=_mm512_mul_ps(_mm512_loadu_ps(even+i),_mm512_loadu_ps(be+i));
+        __m512 r=_mm512_mul_ps(_mm512_loadu_ps(odd+i),_mm512_loadu_ps(bo+i));
+        __m512 first=_mm512_permutex2var_ps(l,a,r);
+        __m512 last=_mm512_permutex2var_ps(l,b,r);
+        _mm512_storeu_ps(wave+2*i,_mm512_add_ps(first,_mm512_loadu_ps(wave+2*i)));
+        _mm512_storeu_ps(wave+2*i+16,_mm512_add_ps(last,_mm512_loadu_ps(wave+2*i+16)));
+    }
+}
+WIDE static void noise3(const Plan*p,float level,const float*sz,const float*cs,const float*sn,
+     const float*hiss,const float*be,const float*bo,float*out){
+    _Alignas(64) float re[144],im[144],even[128],odd[128];
+    for(int i=0;i<=128;i+=16){
+        __mmask16 mask=i<128?65535:1;
+        __m512 gain=_mm512_mul_ps(_mm512_maskz_loadu_ps(mask,sz+i),_mm512_set1_ps(level));
+        gain=_mm512_min_ps(_mm512_max_ps(gain,_mm512_set1_ps(8.315287e-7f)),_mm512_set1_ps(403.4288f));
+        __m512 gr=_mm512_mul_ps(gain,_mm512_maskz_loadu_ps(mask,cs+i));
+        __m512 gi=_mm512_mul_ps(gain,_mm512_maskz_loadu_ps(mask,sn+i));
+        __m512 a=_mm512_maskz_loadu_ps(mask,hiss+i),b=_mm512_maskz_loadu_ps(mask,hiss+132+i);
+        _mm512_store_ps(re+i,_mm512_sub_ps(_mm512_mul_ps(a,gr),_mm512_mul_ps(b,gi)));
+        _mm512_store_ps(im+i,_mm512_add_ps(_mm512_mul_ps(a,gi),_mm512_mul_ps(b,gr)));
+    }
+    im[0]=re[128];
+    namak_real(p,re,im,even,odd);
+    join3(even,odd,be,bo,out,128);
+}
+uint64_t namaktts_noise3(const Plan*p,float level,const float*sz,const float*cs,const float*sn,
+     const float*hiss,const float*be,const float*bo,float*out){
+    if(!namaktts_wide())return 0;
+    noise3(p,level,sz,cs,sn,hiss,be,bo,out);return 1;
+}
+WIDE static void main3(const Plan *p,const float*re,float*im,const float*be,const float*bo,float*out){
+    _Alignas(64) float even[256],odd[256];
+    namak_real(p,re,im,even,odd);
+    join3(even,odd,be,bo,out,p->m);
+}
+uint64_t namaktts_join3(const Plan*p,const float*re,float*im,const float*be,const float*bo,float*out){
+    if(!namaktts_wide())return 0;
+    main3(p,re,im,be,bo,out);return 1;
+}

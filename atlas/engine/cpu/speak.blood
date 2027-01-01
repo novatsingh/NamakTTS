@@ -1,0 +1,100 @@
+/// Saying one sentence on the processor alone, with its opening ready before the rest is worked out.
+namespace voca
+
+/// The frames in the first piece of sound: 85 ms, enough for a player to start on.
+pub const PIECE: u64 = 8
+/// The frames in each later piece, for a program that sends the sound as it is made: a third of a second.
+pub const STRIDE: u64 = 32
+/// The tokens read to the end at a time for the opening.
+const FIRST: u64 = 12
+/// The frames worked out beyond the first piece so that it comes out as it would with the whole sentence
+/// known: with 100, its pitch is within half a cent and its filters within half a dB.
+pub const AHEAD: u64 = 100
+/// A sentence ready to say.
+pub struct Line { ids: Vec<u32>, stress: Vec<u32>, vowel: Vec<u32> }
+
+pub fn Line.new(ids: [u32], stress: [u32]) -> Line {
+    Line { ids: ids.to_vec(), stress: stress.to_vec(), vowel: [if is_vowel(x.to_u64()) { 1u32 } else { 0 } for x in ids] }
+}
+
+/// Everything one task needs to say a sentence.
+/// `opening` is how many frames of the sentence in hand `start` worked out for certain: the opening piece's, or all.
+/// `read` is how many of its tokens are read to the end; until that is all of them, `total` is only their frames.
+pub struct Voice { text: Text, frames: Frames, sound: Sound, encoded: Vec<f32>, durations: Vec<u32>, total: u64, opening: u64, read: u64 }
+
+/// Frames of noise a voice has, gone round for longer sentences: five seconds.
+const NOISY: u64 = 512
+
+/// How a student's sound is made. Its teachers' is always made as the original does.
+pub const STUDENT_SYNTH: Synth = .Exact
+
+/// With made-up noise, as nothing here depends on which noise it is.
+pub fn Voice.new(m: Model, exact: bool) -> Voice needs { Dsp, Matrix } {
+    Voice.with(m, exact, if m.student is .Some(_) { STUDENT_SYNTH } else { .Exact })
+}
+
+/// The same with the way to make the sound chosen.
+pub fn Voice.with(m: Model, exact: bool, way: Synth) -> Voice needs { Dsp, Matrix } {
+    let r = std.rand.seeded(1)
+    // Where the processor has no 16-bit arithmetic of its own, 32 bits are the faster way as well as the exact one.
+    let exact = exact || Matrix.narrow() == 0
+    Voice {
+        text: Text.new(m.size, exact), frames: Frames.new(m, exact), sound: Sound.of([r.normal_f32() for _ in 0..NOISY * HOP], way),
+        encoded: zeros(MOST_TOKENS * m.size.c), durations: Vec.filled<u32>(MOST_TOKENS, 0), total: 0, opening: 0, read: 0,
+    }
+}
+
+/// The frames to work out beyond the opening piece. A student's opening needs only the frames the sound of the
+/// piece reads: one more for its last filter and two for its pitch.
+fn ahead(m: Model) -> u64 { if m.student is .Some(_) { 3 } else { AHEAD } }
+
+/// Reads a sentence and works out its frames, for a program that plays the sound as it is made: `more` then
+/// makes the sound piece by piece. With `early` only the frames the opening piece needs are worked out here, and
+/// the rest when `more` goes past them. A sentence too short to gain from that is worked out whole.
+pub fn Voice.start(mut v: Voice, m: Model, l: Line, voice: u64, early: bool) needs { Blas, Dsp, Matrix } {
+    let n = l.ids.len()
+    let c = m.size.c
+    let ahead = ahead(m)
+    v.text.begin(m, l.ids, l.stress, voice)
+    // The opening needs the sentence's first tokens only, where the text can be read a few tokens at a time
+    // and a frame depends on the few around it: enough of them for the frames the opening's frames lean on.
+    let need = if early && v.text.early() && m.student is .Some(by) { 2 * ((PIECE + ahead + 1) / 2 + 3 * by.steps.len() + 1) } else { std.u64.MAX }
+    let asked = 0
+    v.read = 0
+    v.total = 0
+    while v.read < n && v.total < need {
+        asked = if need == std.u64.MAX { n } else { asked + FIRST }
+        v.read = v.text.reach(m, l.ids, asked, mut v.encoded, mut v.durations)
+        v.total = 0
+        for d in v.durations[0..v.read] { v.total += d.to_u64() }
+    }
+    if v.read < n {
+        v.opening = PIECE
+        v.frames.open(m, v.encoded[0..v.read * c], v.durations[0..v.read], PIECE + ahead)
+    } else {
+        v.opening = if !early || v.total <= 2 * (PIECE + ahead) { v.total } else { PIECE }
+        let _ = v.frames.run(m, v.encoded[0..n * c], v.durations[0..n], l.vowel, voice, if v.opening == v.total { std.u64.MAX } else { PIECE + ahead })
+    }
+    v.sound.start(0, v.total)
+}
+
+/// Makes the sound up to frame `upto` final and returns how many samples are ready. Past the opening piece the
+/// rest of the text and of the frames are worked out first.
+pub fn Voice.more(mut v: Voice, m: Model, l: Line, voice: u64, upto: u64) -> u64 needs { Blas, Dsp, Matrix } {
+    let n = l.ids.len()
+    if std.num.min(upto, v.total) > v.opening {
+        if v.read < n {
+            let known = v.total
+            v.read = v.text.reach(m, l.ids, n, mut v.encoded, mut v.durations)
+            v.total = 0
+            for d in v.durations[0..n] { v.total += d.to_u64() }
+            v.sound.grow(known, v.total)
+        }
+        let _ = v.frames.rest(m, v.encoded[0..n * m.size.c], v.durations[0..n], l.vowel, voice)
+        v.opening = v.total
+    }
+    let upto = std.num.min(upto, v.total)
+    // With every frame known the pulses run a frame ahead: see `Sound.ahead`.
+    v.sound.ahead(m, v.frames, v.total, upto, if v.opening == v.total { 1 } else { 0 })
+    upto * HOP
+}

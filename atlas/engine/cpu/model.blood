@@ -1,0 +1,244 @@
+/// The weights of micro-voca or tiny-voca, or of a small student of theirs, read once and shared by every task.
+namespace voca
+
+/// Token ids below this are pauses or punctuation, except `UNKNOWN`. From there on they are phones.
+const FIRST_PHONE: u64 = 17
+const UNKNOWN: u64 = 4
+/// The first vowel's id: 26 consonants follow `FIRST_PHONE`.
+const FIRST_VOWEL: u64 = 43
+
+/// Whether a token always lasts at least one frame.
+pub fn is_phone(id: u64) -> bool { id >= FIRST_PHONE || id == UNKNOWN }
+pub fn is_vowel(id: u64) -> bool { id >= FIRST_VOWEL }
+
+/// `out = in * w + b` for rows of `k` numbers. `w` is `k` rows of `n`: PyTorch's matrix, turned. `w16` and `b16`
+/// are the same in 16-bit numbers, with 64 zeros after them for `times16`. `packed` is `w` again as the x86
+/// product reads it, and empty elsewhere: for each 24 results, `k` rows of 24, the last filled up with zeros.
+pub struct Linear { k: u64, n: u64, w: Vec<f32>, b: Vec<f32>, w16: Vec<f16>, b16: Vec<f16>, packed: Vec<f32> }
+
+fn Linear.new(k: u64, n: u64, move w: Vec<f32>, move b: Vec<f32>) -> Linear {
+    let w16 = Vec.filled<f16>(w.len() + 64, 0.0)
+    for i in 0..w.len() { w16[i] = w[i].to_f16() }
+    let b16 = Vec.filled<f16>(b.len() + 64, 0.0)
+    for i in 0..b.len() { b16[i] = b[i].to_f16() }
+    Linear { k, n, w, b, w16, b16, packed: [] }
+}
+
+/// The same with `packed` filled, for the matrices that `times` multiplies by where the processor wants it.
+fn Linear.packed(move l: Linear, wanted: bool) -> Linear {
+    if !wanted { return l }
+    let (k, n) = (l.k, l.n)
+    let blocks = (n + 23) / 24
+    l.packed = Vec.filled<f32>(blocks * k * 24, 0.0)
+    for b in 0..blocks {
+        for i in 0..k { for e in 0..std.num.min(24, n - b * 24) { l.packed[(b * k + i) * 24 + e] = l.w[i * n + b * 24 + e] } }
+    }
+    l
+}
+
+/// One transformer layer. The channels of each head's questions and keys are reordered so that the halves of each
+/// rotary pair lie `width / 2` apart, and the questions are already divided by the square root of the head width.
+pub struct Block {
+    norm1: Linear, qkv: Linear, out: Linear
+    norm2: Linear
+    /// 7 rows of one weight per channel.
+    depthwise: Linear
+    expand: Linear, project: Linear
+}
+
+pub struct Stack { blocks: Vec<Block>, norm: Linear }
+
+/// The model's sizes: channels, the feed-forward width and the duration predictor's width.
+@derive(Copy) pub struct Size { c: u64, heads: u64, wide: u64, predictor: u64 }
+
+/// One step of the student's frame side, over pairs of frames: a convolution of each channel over seven pairs,
+/// layer norm, and a feed-forward part whose result is added to the pair.
+pub struct Step { near: Linear, norm: Linear, up: Linear, down: Linear }
+
+/// The student's frame side. A token's state gives one thing to the first frame of a pair and another to the
+/// second, `place` adds where the two frames lie in their tokens, and `out` gives both frames' numbers at once.
+pub struct Student { first: Linear, second: Linear, place: Linear, steps: Vec<Step>, norm: Linear, out: Linear, ff: u64 }
+
+/// Numbers the sound is made from, for one frame: the harmonic filter's, the noise filter's, and for the student
+/// the pitch after them.
+pub const HARMONIC: u64 = 98
+pub const HISS: u64 = 36
+
+pub struct Model {
+    size: Size
+    /// The longest duration the predictor may give, as `ln(1 + frames)`.
+    longest: f32
+    /// Present in a student, whose teacher's parts below the predictor are then empty.
+    student: Option<Student>
+    tokens: Vec<f32>, stress: Vec<f32>, voices: Vec<f32>
+    encoder: Stack
+    /// The duration predictor's two convolutions see three rows each, so `k` is three rows.
+    conv1: Linear, norm1: Linear, conv2: Linear, norm2: Linear, duration: Linear
+    frame_voices: Vec<f32>, position: Linear
+    prosody: Stack, prosody_head: Linear, prosody_projection: Linear
+    acoustic: Stack, harmonic: Linear, noise: Linear
+}
+
+pub fn floats(b: [u8]) -> Vec<f32> { [std.f32.from_bits(std.bytes.load_u32_le(b, i * 4)) for i in 0..b.len() / 4] }
+
+struct Reader { at: u64, packs: bool }
+
+fn Reader.take(mut r: Reader, all: [f32], n: u64) -> Vec<f32> {
+    r.at += n
+    all[r.at - n..r.at].to_vec()
+}
+
+/// A matrix stored as `n` rows of `k`, and its bias.
+fn Reader.linear(mut r: Reader, all: [f32], n: u64, k: u64) -> Linear {
+    let from = r.take(all, n * k)
+    let bias = r.take(all, n)
+    let w = Vec.filled<f32>(n * k, 0.0)
+    for j in 0..n { for i in 0..k { w[i * n + j] = from[j * k + i] } }
+    Linear.new(k, n, w, bias).packed(r.packs)
+}
+
+/// A matrix with no bias.
+fn Reader.plain(mut r: Reader, all: [f32], n: u64, k: u64) -> Linear {
+    let from = r.take(all, n * k)
+    let w = Vec.filled<f32>(n * k, 0.0)
+    for j in 0..n { for i in 0..k { w[i * n + j] = from[j * k + i] } }
+    Linear.new(k, n, w, Vec.filled<f32>(n, 0.0))
+}
+
+/// A layer norm's weight and bias.
+fn Reader.norm(mut r: Reader, all: [f32], n: u64) -> Linear {
+    let w = r.take(all, n)
+    Linear.new(1, n, w, r.take(all, n))
+}
+
+/// A convolution stored as `n` outputs of `k` inputs of `taps`, as a matrix over `taps` rows side by side.
+fn Reader.conv(mut r: Reader, all: [f32], n: u64, k: u64, taps: u64) -> Linear {
+    let from = r.take(all, n * k * taps)
+    let w = Vec.filled<f32>(n * k * taps, 0.0)
+    for t in 0..taps { for i in 0..k { for j in 0..n { w[(t * k + i) * n + j] = from[(j * k + i) * taps + t] } } }
+    Linear.new(k * taps, n, w, r.take(all, n))
+}
+
+fn Reader.block(mut r: Reader, all: [f32], s: Size) -> Block {
+    let c = s.c
+    let norm1 = r.norm(all, c)
+    let raw = r.linear(all, 3 * c, c)
+    let width = c / s.heads
+    let scale = 1.0 / width.to_f32().sqrt()
+    // Column `j` of the questions or keys moves to `to`: even members of a head first, then odd.
+    let w = Vec.filled<f32>(3 * c * c, 0.0)
+    let bias = Vec.filled<f32>(3 * c, 0.0)
+    for j in 0..3 * c {
+        let part = j / c
+        let h = j % c / width
+        let d = j % width
+        let to = if part == 2 { j } else { part * c + h * width + d % 2 * (width / 2) + d / 2 }
+        let k = if part == 0 { scale } else { 1.0 }
+        for i in 0..c { w[i * 3 * c + to] = raw.w[i * 3 * c + j] * k }
+        bias[to] = raw.b[j] * k
+    }
+    let qkv = Linear.new(c, 3 * c, w, bias).packed(r.packs)
+    let out = r.linear(all, c, c)
+    let norm2 = r.norm(all, c)
+    let depthwise = r.linear(all, c, 7)
+    let expand = r.linear(all, s.wide, c)
+    let project = r.linear(all, c, s.wide)
+    Block { norm1, qkv, out, norm2, depthwise, expand, project }
+}
+
+fn Reader.stack(mut r: Reader, all: [f32], s: Size, layers: u64) -> Stack {
+    Stack { blocks: [r.block(all, s) for _ in 0..layers], norm: r.norm(all, s.c) }
+}
+
+/// The sizes of the model whose weights are `count` numbers long.
+pub fn Size.of(count: u64) -> Size {
+    for s in [Size { c: 128, heads: 4, wide: 512, predictor: 96 }, Size { c: 192, heads: 4, wide: 640, predictor: 128 }, Size { c: 96, heads: 4, wide: 320, predictor: 64 }] {
+        if s.count() == count { return s }
+    }
+    assert false
+    Size { c: 0, heads: 0, wide: 0, predictor: 0 }
+}
+
+fn Size.count(s: Size) -> u64 {
+    let c = s.c
+    let p = s.predictor
+    let block = 2 * c + 3 * c * c + 3 * c + c * c + c + 2 * c + 8 * c + 2 * s.wide * c + s.wide + c
+    87 * c + 11 * (block) + 3 * 2 * c + 3 * c * p + p + 3 * p * p + p + 4 * p + 2 * p + 2 + 8 * c + 4 * c + 3 * c + 3 + 4 * c + 134 * c + 134
+}
+
+/// Reads `weights.bin`: every tensor in the order of the original's `state_dict`.
+pub fn Model.load(all: [f32]) -> Model needs { Matrix } {
+    let size = Size.of(all.len())
+    let c = size.c
+    let p = size.predictor
+    let r = Reader { at: 0, packs: Matrix.narrow() == 0 }
+    let tokens = r.take(all, 76 * c)
+    let stress = r.take(all, 3 * c)
+    let voices = r.take(all, 8 * c)
+    let encoder = r.stack(all, size, 4)
+    let conv1 = r.conv(all, p, c, 3)
+    let conv2 = r.conv(all, p, p, 3)
+    let m = Model {
+        size, longest: 5.9939614, student: .None,
+        tokens, stress, voices, encoder, conv1, conv2, norm1: r.norm(all, p), norm2: r.norm(all, p), duration: r.linear(all, 2, p),
+        frame_voices: r.take(all, 8 * c), position: r.linear(all, c, 3),
+        prosody: r.stack(all, size, 2), prosody_head: r.linear(all, 3, c), prosody_projection: r.linear(all, c, 3),
+        acoustic: r.stack(all, size, 5), harmonic: r.linear(all, HARMONIC, c), noise: r.linear(all, HISS, c),
+    }
+    assert r.at == all.len()
+    move m
+}
+
+fn nothing() -> Linear { Linear.new(0, 0, [], []) }
+
+/// Reads a student's `weights.bin`. `sizes` is its `size.txt`: a name and a number on each line.
+pub fn Model.small(all: [f32], sizes: str) -> Model needs { Matrix } {
+    let (c, text, text_ff, steps, ff, kernel, p): (u64, u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0, 0)
+    for l in std.text.lines(sizes) {
+        let parts = std.text.split_views(l, " ")
+        if parts.len() != 2 { continue }
+        let n = std.text.parse_u64(std.text.trim("${parts[1]}")) ?? 0
+        match "${parts[0]}" {
+            "c" => { c = n }
+            "text" => { text = n }
+            "text_ff" => { text_ff = n }
+            "steps" => { steps = n }
+            "ff" => { ff = n }
+            "kernel" => { kernel = n }
+            "predictor" => { p = n }
+            _ => {}
+        }
+    }
+    // The convolution's reach is built into the buffers, and channels go four to a head.
+    assert kernel == 7 && c % 16 == 0 && c > 0
+    let size = Size { c, heads: 4, wide: text_ff, predictor: p }
+    let r = Reader { at: 0, packs: Matrix.narrow() == 0 }
+    let tokens = r.take(all, 76 * c)
+    let stress = r.take(all, 3 * c)
+    let encoder = r.stack(all, size, text)
+    let conv1 = r.conv(all, p, c, 3)
+    let conv2 = r.conv(all, p, p, 3)
+    let (norm1, norm2) = (r.norm(all, p), r.norm(all, p))
+    let duration = r.linear(all, 2, p)
+    let student = Student {
+        first: r.linear(all, c, c), second: r.plain(all, c, c), place: r.plain(all, c, 6),
+        steps: [Step { near: r.linear(all, c, 7), norm: r.norm(all, c), up: r.linear(all, ff, c), down: r.linear(all, c, ff) } for _ in 0..steps],
+        norm: r.norm(all, c), out: r.linear(all, 2 * (HARMONIC + HISS + 1), c), ff,
+    }
+    assert r.at == all.len()
+    Model {
+        size, longest: 6.0, student: .Some(move student),
+        // It has one voice, which adds nothing.
+        tokens, stress, voices: Vec.filled<f32>(8 * c, 0.0), encoder, conv1, conv2, norm1, norm2, duration,
+        frame_voices: [], position: nothing(),
+        prosody: Stack { blocks: [], norm: nothing() }, prosody_head: nothing(), prosody_projection: nothing(),
+        acoustic: Stack { blocks: [], norm: nothing() }, harmonic: nothing(), noise: nothing(),
+    }
+}
+
+/// Reads the model in `folder`: a student if the folder says its sizes in `size.txt`.
+pub fn Model.open(folder: str) -> Model needs { Matrix, std.sys.Fs } fails { std.sys.IoError } {
+    let all = floats(std.sys.Fs.read("$folder/weights.bin")?)
+    let sizes = try { std.text.from_utf8_lossy(std.sys.Fs.read("$folder/size.txt")?) } catch { std.sys.IoError { .. } => "none" }
+    if sizes == "none" { Model.load(all) } else { Model.small(all, sizes) }
+}

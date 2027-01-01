@@ -1,0 +1,868 @@
+/// Patterns as Python's `re` reads them, for the rules about numbers, dates, money and the like. Those rules
+/// are some 150 patterns with look-behind, groups that refer back and case folding; each is kept letter for
+/// letter, so a rule here matches exactly where the reference's does. Only what those patterns use is here:
+/// no lazy repeats, no flags but "ignore case".
+///
+/// A pattern becomes a short program. `run` tries it at one place, taking the first choice first and going
+/// back to the last open choice when it fails, as `re` does, so the same match is found.
+namespace front
+
+const NONE: u32 = 0xFFFFFFFF
+/// What `run` returns when the pattern does not match.
+const MISS: u64 = 0xFFFFFFFFFFFFFFFF
+
+const OP_CHAR: u8 = 0
+/// A character compared without regard to case; `a` is its folded form.
+const OP_CHAR_FOLD: u8 = 1
+const OP_ANY: u8 = 2
+const OP_SET: u8 = 3
+/// Try the step at `a` first; if the rest fails from there, the one at `b`. Both count from this step.
+const OP_SPLIT: u8 = 4
+const OP_JUMP: u8 = 5
+/// Note the place in slot `a`: where a group starts or ends.
+const OP_SAVE: u8 = 6
+const OP_START: u8 = 7
+const OP_END: u8 = 8
+const OP_WORD_EDGE: u8 = 9
+const OP_NOT_WORD_EDGE: u8 = 10
+/// A look ahead or behind: the steps up to `a` are a pattern of their own. `b` is 1 for behind plus 2 for
+/// "must not match", `c` how many characters a look behind covers.
+const OP_LOOK: u8 = 11
+const OP_SAME_AS: u8 = 12
+/// Go on if group `a` matched, else continue at `b`.
+const OP_IF_GROUP: u8 = 13
+/// The next step, which takes one character, `b` to `c` times: as many as it can, then fewer.
+const OP_REPEAT: u8 = 14
+const OP_MATCH: u8 = 15
+
+@derive(Copy) struct Step { op: u8, a: u32, b: u32, c: u32 }
+
+/// A set of characters, `[...]`. ASCII is a bitmap; the rest is ranges and the classes `\w`, `\d`, `\s`.
+struct Set {
+    low: u64, high: u64
+    ranges: Vec<u32>
+    word: bool, digit: bool, space: bool
+    /// The classes turned round: `\W`, `\D`, `\S`.
+    not_word: bool, not_digit: bool, not_space: bool
+    negated: bool
+    /// Compare the lower-case form of the character: the set holds lower-case forms.
+    fold: bool
+}
+
+@inline fn Set.has_ascii(s: Set, c: u32) -> bool {
+    if c < 64 { s.low >> c.to_u64() & 1 != 0 } else { s.high >> (c - 64).to_u64() & 1 != 0 }
+}
+
+fn Set.add(mut s: Set, c: u32) {
+    if c < 64 {
+        s.low = s.low | 1u64 << c.to_u64()
+    } else if c < 128 {
+        s.high = s.high | 1u64 << (c - 64).to_u64()
+    } else {
+        s.ranges.push(c)
+        s.ranges.push(c)
+    }
+}
+
+fn Set.contains(s: Set, k: Chars, c: u32) -> bool {
+    let c = if s.fold { k.lower(c) } else { c }
+    if c < 128 { return s.has_ascii(c) != s.negated }
+    let found = (s.word && k.is_word(c)) || (s.not_word && !k.is_word(c)) || (s.digit && k.is_decimal(c)) || (s.not_digit && !k.is_decimal(c))
+        || (s.space && k.is_space(c)) || (s.not_space && !k.is_space(c))
+    if !found {
+        for i in 0..s.ranges.len() / 2 {
+            if c >= s.ranges[i * 2] && c <= s.ranges[i * 2 + 1] { return !s.negated }
+        }
+    }
+    found != s.negated
+}
+
+pub struct Regex {
+    priv steps: Vec<Step>
+    priv sets: Vec<Set>
+    /// Groups, counting the whole match as group 0.
+    priv groups: u64
+    /// ASCII characters a match can start with, and whether it can start with another character.
+    priv first_low: u64, priv first_high: u64, priv first_other: bool
+    /// The pattern can match nothing at all, so no first character can be required.
+    priv empty: bool
+}
+
+/// The places of a match and the choices still open while one is sought. One per task; any pattern can use it.
+pub struct Matcher {
+    priv caps: Vec<u32>
+    priv stack: Vec<Open>
+}
+
+/// An open choice: with `kind` 0 go on at step `pc` and place `pos`; with 1 put `x` back in slot `pos`; with 2
+/// a repeat that ended at `pos` can give characters back as far as `x`.
+@derive(Copy) struct Open { kind: u8, pc: u32, pos: u32, x: u32 }
+
+pub fn Matcher.new() -> Matcher { Matcher { caps: Vec.filled<u32>(64, NONE), stack: Vec.with_capacity<Open>(256) } }
+/// Whether group `g` took part in the match.
+@inline pub fn Matcher.has(m: Matcher, g: u64) -> bool { m.caps[g * 2 + 1] != NONE }
+@inline pub fn Matcher.start(m: Matcher, g: u64) -> u64 { m.caps[g * 2].to_u64() }
+@inline pub fn Matcher.end(m: Matcher, g: u64) -> u64 { m.caps[g * 2 + 1].to_u64() }
+/// Notes group `g` by hand, for a rule that finds its matches without a pattern.
+pub fn Matcher.put(mut m: Matcher, g: u64, start: u64, end: u64) {
+    m.caps[g * 2] = start.to_u32()
+    m.caps[g * 2 + 1] = end.to_u32()
+}
+/// Characters in group `g`; 0 when it took no part.
+@inline pub fn Matcher.len(m: Matcher, g: u64) -> u64 { if m.has(g) { m.end(g) - m.start(g) } else { 0 } }
+
+// ---- reading a pattern ----
+
+struct Reader {
+    src: Vec<u32>
+    at: u64
+    steps: Vec<Step>
+    sets: Vec<Set>
+    groups: u64
+    names: Vec<Vec<u32>>
+    name_groups: Vec<u64>
+    fold: bool
+}
+
+/// What a part of the pattern can cover: `least` to `most` characters (`most` is `NONE` for no limit).
+@derive(Copy) struct Span { least: u64, most: u64 }
+
+const NO_LIMIT: u64 = 0xFFFFFFFF
+
+fn Span.plus(a: Span, b: Span) -> Span {
+    Span { least: a.least + b.least, most: if a.most == NO_LIMIT || b.most == NO_LIMIT { NO_LIMIT } else { a.most + b.most } }
+}
+
+fn code_points(s: str) -> Vec<u32> {
+    let b: [u8] = s
+    let out = Vec.with_capacity<u32>(b.len())
+    decode_utf8(b, mut out)
+    move out
+}
+
+/// Adds the characters of UTF-8 `b` to `out`. A broken sequence becomes U+FFFD.
+pub fn decode_utf8(b: [u8], mut out: Vec<u32>) {
+    let i: u64 = 0
+    while i < b.len() {
+        let (c, size) = char_at(b, i)
+        out.push(c)
+        i += size
+    }
+}
+
+/// The character that starts at `b[i]`, and how many bytes it takes; U+FFFD and one byte when it is no UTF-8.
+@inline
+pub fn char_at(b: [u8], i: u64) -> (u32, u64) {
+    let n = b.len()
+    let c = b[i].to_u32()
+    if c < 128 { return (c, 1) }
+    if c >= 194 && c < 224 && i + 1 < n { return ((c & 31) << 6 | (b[i + 1].to_u32() & 63), 2) }
+    if c >= 224 && c < 240 && i + 2 < n { return ((c & 15) << 12 | (b[i + 1].to_u32() & 63) << 6 | (b[i + 2].to_u32() & 63), 3) }
+    if c >= 240 && c < 245 && i + 3 < n {
+        return ((c & 7) << 18 | (b[i + 1].to_u32() & 63) << 12 | (b[i + 2].to_u32() & 63) << 6 | (b[i + 3].to_u32() & 63), 4)
+    }
+    (0xFFFD, 1)
+}
+
+/// Reads `pattern`. `fold` is `re.IGNORECASE`. A pattern this file cannot read is a mistake in the program,
+/// so it stops there.
+pub fn Regex.new(k: Chars, pattern: str, fold: bool) -> Regex {
+    let r = Reader { src: code_points(pattern), at: 0, steps: [], sets: [], groups: 1, names: [], name_groups: [], fold }
+    r.steps.push(Step { op: OP_SAVE, a: 0, b: 0, c: 0 })
+    let _ = r.choice(k)
+    assert r.at == r.src.len()
+    r.steps.push(Step { op: OP_SAVE, a: 1, b: 0, c: 0 })
+    r.steps.push(Step { op: OP_MATCH, a: 0, b: 0, c: 0 })
+    let re = Regex { steps: move r.steps, sets: move r.sets, groups: r.groups, first_low: 0, first_high: 0, first_other: false, empty: false }
+    let seen = Vec.filled<bool>(re.steps.len(), false)
+    re.firsts(k, 0, mut seen)
+    move re
+}
+
+@inline fn Reader.more(r: Reader) -> bool { r.at < r.src.len() }
+@inline fn Reader.peek(r: Reader) -> u32 { if r.at < r.src.len() { r.src[r.at] } else { 0 } }
+@inline fn Reader.next_is(r: Reader, c: u32) -> bool { r.at < r.src.len() && r.src[r.at] == c }
+
+/// True, and past it, when `word` comes next.
+fn Reader.take(mut r: Reader, word: str) -> bool {
+    let b: [u8] = word
+    if r.at + b.len() > r.src.len() { return false }
+    for i in 0..b.len() { if r.src[r.at + i] != b[i].to_u32() { return false } }
+    r.at += b.len()
+    true
+}
+
+fn Reader.emit(mut r: Reader, op: u8, a: u32, b: u32, c: u32) { r.steps.push(Step { op, a, b, c }) }
+
+/// Puts a step in at `at`; the steps after it move up. Jumps count from their own step, so they stay right.
+fn Reader.insert(mut r: Reader, at: u64, op: u8, a: u32, b: u32, c: u32) {
+    r.steps.push(Step { op, a, b, c })
+    let i = r.steps.len() - 1
+    while i > at {
+        r.steps[i] = r.steps[i - 1]
+        i -= 1
+    }
+    r.steps[at] = Step { op, a, b, c }
+}
+
+/// `a|b|c`, up to a `)` or the end.
+fn Reader.choice(mut r: Reader, k: Chars) -> Span {
+    let from = r.steps.len()
+    let span = r.sequence(k)
+    if !r.next_is('|') { return span }
+    r.at += 1
+    // SPLIT here, first choice, JUMP to the end, then the other choices.
+    let size = r.steps.len() - from
+    r.insert(from, OP_SPLIT, 1, (size + 2).to_u32(), 0)
+    let jump = r.steps.len()
+    r.emit(OP_JUMP, 0, 0, 0)
+    let rest = r.choice(k)
+    r.steps[jump].a = (r.steps.len() - jump).to_u32()
+    Span { least: std.num.min(span.least, rest.least), most: std.num.max(span.most, rest.most) }
+}
+
+fn Reader.sequence(mut r: Reader, k: Chars) -> Span {
+    let span = Span { least: 0, most: 0 }
+    while r.more() && !r.next_is('|') && !r.next_is(')') { span = span.plus(r.repeated(k)) }
+    span
+}
+
+/// A number in the pattern, or `.None`.
+fn Reader.number(mut r: Reader) -> Option<u64> {
+    let from = r.at
+    let n: u64 = 0
+    while r.more() && ascii_digit(r.peek()) {
+        n = n * 10 + (r.peek() - 48).to_u64()
+        r.at += 1
+    }
+    if r.at == from { .None } else { .Some(n) }
+}
+
+/// One piece and the `*`, `+`, `?` or `{m,n}` after it.
+fn Reader.repeated(mut r: Reader, k: Chars) -> Span {
+    let from = r.steps.len()
+    let span = r.piece(k)
+    while r.more() {
+        let c = r.peek()
+        let least: u64 = 0
+        let most: u64 = NO_LIMIT
+        if c == '*' {
+            r.at += 1
+        } else if c == '+' {
+            r.at += 1
+            least = 1
+        } else if c == '?' {
+            r.at += 1
+            most = 1
+        } else if c == '{' {
+            let back = r.at
+            r.at += 1
+            let low = r.number()
+            let high = low
+            if r.next_is(',') {
+                r.at += 1
+                high = r.number()
+                if high is .None { high = .Some(NO_LIMIT) }
+            }
+            if low is .Some(l) && high is .Some(h) && r.next_is('}') {
+                r.at += 1
+                least = l
+                most = h
+            } else {
+                r.at = back
+                break
+            }
+        } else {
+            break
+        }
+        r.repeat(from, least, most, span)
+        span = Span { least: span.least * least, most: if most == NO_LIMIT || span.most == NO_LIMIT { NO_LIMIT } else { span.most * most } }
+    }
+    span
+}
+
+/// Turns the steps from `from` to the end into `least` to `most` of them.
+fn Reader.repeat(mut r: Reader, from: u64, least: u64, most: u64, span: Span) {
+    let size = r.steps.len() - from
+    let op = r.steps[from].op
+    if size == 1 && (op == OP_CHAR || op == OP_CHAR_FOLD || op == OP_ANY || op == OP_SET) {
+        r.insert(from, OP_REPEAT, 0, least.to_u32(), most.to_u32())
+        return
+    }
+    // A piece that can match nothing, repeated without limit, would go round forever.
+    assert most != NO_LIMIT || span.least > 0
+    let body: Vec<Step> = [r.steps[from + i] for i in 0..size]
+    r.steps.truncate(from)
+    let copies = if most == NO_LIMIT { std.num.max(least, 1) } else { least }
+    for _ in 0..copies { for s in body { r.steps.push(s) } }
+    if most == NO_LIMIT {
+        if least == 0 {
+            // SPLIT body JUMP back
+            r.insert(from, OP_SPLIT, 1, (size + 2).to_u32(), 0)
+            r.emit(OP_JUMP, 0u32.wrapping_sub((size + 1).to_u32()), 0, 0)
+        } else {
+            // ... body SPLIT back
+            r.emit(OP_SPLIT, 0u32.wrapping_sub(size.to_u32()), 1, 0)
+        }
+        return
+    }
+    // The optional ones, each inside the one before: SPLIT body SPLIT body ... all leaving to the same end.
+    let optional = most - least
+    for i in 0..optional {
+        let left = optional - i
+        r.emit(OP_SPLIT, 1, (left * (size + 1)).to_u32(), 0)
+        for s in body { r.steps.push(s) }
+    }
+}
+
+fn Reader.group_named(r: Reader, from: u64, to: u64) -> u64 {
+    for i in 0..r.names.len() {
+        let name = r.names[i]
+        if name.len() == to - from {
+            let same = true
+            for j in 0..name.len() { if name[j] != r.src[from + j] { same = false } }
+            if same { return r.name_groups[i] }
+        }
+    }
+    assert false
+    0
+}
+
+/// One character, set, group or mark.
+fn Reader.piece(mut r: Reader, k: Chars) -> Span {
+    let one = Span { least: 1, most: 1 }
+    let none = Span { least: 0, most: 0 }
+    let c = r.peek()
+    r.at += 1
+    if c == '.' {
+        r.emit(OP_ANY, 0, 0, 0)
+        return one
+    }
+    if c == '^' {
+        r.emit(OP_START, 0, 0, 0)
+        return none
+    }
+    if c == '$' {
+        r.emit(OP_END, 0, 0, 0)
+        return none
+    }
+    if c == '[' {
+        let set = r.set(k)
+        r.sets.push(move set)
+        r.emit(OP_SET, (r.sets.len() - 1).to_u32(), 0, 0)
+        return one
+    }
+    if c == '(' { return r.group(k) }
+    if c == '\\' {
+        let e = r.peek()
+        r.at += 1
+        if e == 'b' {
+            r.emit(OP_WORD_EDGE, 0, 0, 0)
+            return none
+        }
+        if e == 'B' {
+            r.emit(OP_NOT_WORD_EDGE, 0, 0, 0)
+            return none
+        }
+        if e >= '1' && e <= '9' {
+            r.emit(OP_SAME_AS, e - 48, 0, 0)
+            // Taken to cover something, so that it can be repeated: the groups referred to by number here
+            // are one character each.
+            return Span { least: 1, most: NO_LIMIT }
+        }
+        if e == 'w' || e == 'W' || e == 'd' || e == 'D' || e == 's' || e == 'S' {
+            let set = Set.empty()
+            set.class(e)
+            set.fill(k)
+            r.sets.push(move set)
+            r.emit(OP_SET, (r.sets.len() - 1).to_u32(), 0, 0)
+            return one
+        }
+        r.at -= 1
+        r.literal(k, r.escaped())
+        return one
+    }
+    r.literal(k, c)
+    one
+}
+
+fn Reader.literal(mut r: Reader, k: Chars, c: u32) {
+    if r.fold && k.fold(c) != c || r.fold && k.lower(c) != c || r.fold && has_upper(k, c) {
+        r.emit(OP_CHAR_FOLD, k.fold(c), 0, 0)
+    } else {
+        r.emit(OP_CHAR, c, 0, 0)
+    }
+}
+
+/// Whether some other character has `c` as its lower-case form, so `c` has two cases.
+fn has_upper(k: Chars, c: u32) -> bool {
+    if c < 128 { return ascii_letter(c) }
+    k.is_lower(c) || k.is_upper(c)
+}
+
+/// The character an escape stands for; the backslash is already read.
+fn Reader.escaped(mut r: Reader) -> u32 {
+    let e = r.peek()
+    r.at += 1
+    if e == 'n' { return 10 }
+    if e == 't' { return 9 }
+    if e == 'r' { return 13 }
+    if e == 'x' && r.next_is('{') {
+        // \x{E000}: a character by its number. Not Python's syntax; the patterns here use it for marks.
+        r.at += 1
+        let n: u32 = 0
+        while !r.next_is('}') {
+            let h = r.peek()
+            n = n * 16 + (if h <= '9' { h - 48 } else { (h | 32) - 87 })
+            r.at += 1
+        }
+        r.at += 1
+        return n
+    }
+    // Any other escaped character is itself. A letter here would be an escape this file does not know.
+    assert !ascii_alnum(e)
+    e
+}
+
+fn Set.empty() -> Set {
+    Set { low: 0, high: 0, ranges: [], word: false, digit: false, space: false, not_word: false, not_digit: false, not_space: false, negated: false, fold: false }
+}
+
+fn Set.class(mut s: Set, e: u32) {
+    if e == 'w' { s.word = true }
+    if e == 'W' { s.not_word = true }
+    if e == 'd' { s.digit = true }
+    if e == 'D' { s.not_digit = true }
+    if e == 's' { s.space = true }
+    if e == 'S' { s.not_space = true }
+}
+
+/// `[...]`; the `[` is already read.
+fn Reader.set(mut r: Reader, k: Chars) -> Set {
+    let set = Set.empty()
+    if r.next_is('^') {
+        set.negated = true
+        r.at += 1
+    }
+    let first = true
+    let cased = false
+    // The characters and ranges as written, to add once it is known whether case matters.
+    let items: Vec<u32> = []
+    while first || !r.next_is(']') {
+        first = false
+        let c = r.peek()
+        r.at += 1
+        if c == '\\' {
+            let e = r.peek()
+            if e == 'w' || e == 'W' || e == 'd' || e == 'D' || e == 's' || e == 'S' {
+                r.at += 1
+                set.class(e)
+                continue
+            }
+            c = r.escaped()
+        }
+        let last = c
+        if r.next_is('-') && r.at + 1 < r.src.len() && r.src[r.at + 1] != ']' {
+            r.at += 1
+            last = r.peek()
+            r.at += 1
+            if last == '\\' { last = r.escaped() }
+        }
+        items.push(c)
+        items.push(last)
+        if r.fold && last - c < 4096 {
+            for x in c..=last { if has_upper(k, x) || k.lower(x) != x { cased = true } }
+        }
+    }
+    r.at += 1
+    set.fold = cased
+    for i in 0..items.len() / 2 {
+        let from = items[i * 2]
+        let to = items[i * 2 + 1]
+        if cased && to - from < 4096 {
+            // As `re` does: the lower-case form of each, and the letters it holds equal to that.
+            for x in from..=to {
+                let low = k.lower(x)
+                set.add(low)
+                let same = k.fold(low)
+                if same != low || k.has_same(low) { k.add_same(same, mut set) }
+            }
+        } else if to < 128 {
+            for x in from..=to { set.add(x) }
+        } else {
+            if from < 128 { for x in from..128 { set.add(x) } }
+            set.ranges.push(std.num.max(from, 128))
+            set.ranges.push(to)
+        }
+    }
+    set.fill(k)
+    move set
+}
+
+/// Puts the ASCII characters of the classes into the bitmap.
+fn Set.fill(mut set: Set, k: Chars) {
+    for x in 0..128u32 {
+        if (set.word && k.is_word(x)) || (set.not_word && !k.is_word(x)) || (set.digit && ascii_digit(x)) || (set.not_digit && !ascii_digit(x))
+            || (set.space && k.is_space(x)) || (set.not_space && !k.is_space(x)) { set.add(x) }
+    }
+}
+
+/// Whether `re` holds some other letter equal to `c` when it ignores case.
+fn Chars.has_same(k: Chars, c: u32) -> bool { row_of(k.same, 2, c) is .Some(_) }
+
+/// Adds every letter of the group whose least is `least`.
+fn Chars.add_same(k: Chars, least: u32, mut set: Set) {
+    for i in 0..k.same.len() / 2 { if k.same[i * 2 + 1] == least { set.add(k.same[i * 2]) } }
+}
+
+/// `(...)` of every kind; the `(` is already read.
+fn Reader.group(mut r: Reader, k: Chars) -> Span {
+    if r.take("?:") {
+        let span = r.choice(k)
+        r.close()
+        return span
+    }
+    if r.take("?i:") || r.take("?-i:") {
+        let before = r.fold
+        r.fold = r.src[r.at - 3] != '-'
+        let span = r.choice(k)
+        r.fold = before
+        r.close()
+        return span
+    }
+    if r.take("?P=") {
+        let from = r.at
+        while !r.next_is(')') { r.at += 1 }
+        r.emit(OP_SAME_AS, r.group_named(from, r.at).to_u32(), 0, 0)
+        r.at += 1
+        return Span { least: 0, most: NO_LIMIT }
+    }
+    if r.take("?(") {
+        // (?(name)yes|no)
+        let from = r.at
+        while !r.next_is(')') { r.at += 1 }
+        let group = r.group_named(from, r.at)
+        r.at += 1
+        let check = r.steps.len()
+        r.emit(OP_IF_GROUP, group.to_u32(), 0, 0)
+        let yes = r.sequence(k)
+        let no = Span { least: 0, most: 0 }
+        if r.next_is('|') {
+            r.at += 1
+            let jump = r.steps.len()
+            r.emit(OP_JUMP, 0, 0, 0)
+            r.steps[check].b = (r.steps.len() - check).to_u32()
+            no = r.sequence(k)
+            r.steps[jump].a = (r.steps.len() - jump).to_u32()
+        } else {
+            r.steps[check].b = (r.steps.len() - check).to_u32()
+        }
+        r.close()
+        return Span { least: std.num.min(yes.least, no.least), most: std.num.max(yes.most, no.most) }
+    }
+    let ahead = r.take("?=")
+    let not_ahead = !ahead && r.take("?!")
+    let behind = !ahead && !not_ahead && r.take("?<=")
+    let not_behind = !ahead && !not_ahead && !behind && r.take("?<!")
+    if ahead || not_ahead || behind || not_behind {
+        let look = r.steps.len()
+        r.emit(OP_LOOK, 0, (if behind || not_behind { 1u32 } else { 0u32 }) + (if not_ahead || not_behind { 2u32 } else { 0u32 }), 0)
+        let span = r.choice(k)
+        r.close()
+        r.emit(OP_MATCH, 0, 0, 0)
+        // As in Python, a look behind covers a fixed number of characters.
+        if behind || not_behind { assert span.least == span.most }
+        r.steps[look].a = (r.steps.len() - look).to_u32()
+        r.steps[look].c = span.least.to_u32()
+        return Span { least: 0, most: 0 }
+    }
+    let group = r.groups
+    r.groups += 1
+    if r.take("?P<") {
+        let from = r.at
+        while !r.next_is('>') { r.at += 1 }
+        r.names.push([r.src[i] for i in from..r.at])
+        r.name_groups.push(group)
+        r.at += 1
+    } else {
+        assert !r.next_is('?')
+    }
+    r.emit(OP_SAVE, (group * 2).to_u32(), 0, 0)
+    let span = r.choice(k)
+    r.close()
+    r.emit(OP_SAVE, (group * 2 + 1).to_u32(), 0, 0)
+    span
+}
+
+fn Reader.close(mut r: Reader) {
+    assert r.next_is(')')
+    r.at += 1
+}
+
+// ---- what a match can start with ----
+
+fn Regex.first_add(mut re: Regex, c: u32) {
+    if c < 64 {
+        re.first_low = re.first_low | 1u64 << c.to_u64()
+    } else if c < 128 {
+        re.first_high = re.first_high | 1u64 << (c - 64).to_u64()
+    } else {
+        re.first_other = true
+    }
+}
+
+/// Adds the characters a match can start with when it goes on from step `pc`.
+fn Regex.firsts(mut re: Regex, k: Chars, pc: u64, mut seen: Vec<bool>) {
+    if seen[pc] { return }
+    seen[pc] = true
+    let s = re.steps[pc]
+    let target = pc.to_u32().wrapping_add(s.a).to_u64()
+    if s.op == OP_SPLIT {
+        re.firsts(k, target, mut seen)
+        re.firsts(k, pc.to_u32().wrapping_add(s.b).to_u64(), mut seen)
+    } else if s.op == OP_JUMP || s.op == OP_LOOK {
+        // A look ahead or behind only narrows what follows it.
+        re.firsts(k, target, mut seen)
+    } else if s.op == OP_SAVE || s.op == OP_START || s.op == OP_END || s.op == OP_WORD_EDGE || s.op == OP_NOT_WORD_EDGE {
+        re.firsts(k, pc + 1, mut seen)
+    } else if s.op == OP_IF_GROUP {
+        re.firsts(k, pc + 1, mut seen)
+        re.firsts(k, pc.to_u32().wrapping_add(s.b).to_u64(), mut seen)
+    } else if s.op == OP_REPEAT {
+        re.first_of(k, re.steps[pc + 1])
+        if s.b == 0 { re.firsts(k, pc + 2, mut seen) }
+    } else if s.op == OP_MATCH || s.op == OP_SAME_AS {
+        re.empty = true
+    } else {
+        re.first_of(k, s)
+    }
+}
+
+/// Adds the characters step `s`, which takes one character, accepts.
+fn Regex.first_of(mut re: Regex, k: Chars, s: Step) {
+    if s.op == OP_CHAR {
+        re.first_add(s.a)
+    } else if s.op == OP_CHAR_FOLD {
+        for c in 0..128u32 { if k.fold(c) == s.a { re.first_add(c) } }
+        re.first_other = true
+    } else if s.op == OP_ANY {
+        re.first_low = 0xFFFFFFFFFFFFFFFF
+        re.first_high = 0xFFFFFFFFFFFFFFFF
+        re.first_other = true
+    } else {
+        let low: u64 = 0
+        let high: u64 = 0
+        let set = re.sets[s.a.to_u64()]
+        for c in 0..128u32 {
+            if set.contains(k, c) { if c < 64 { low = low | 1u64 << c.to_u64() } else { high = high | 1u64 << (c - 64).to_u64() } }
+        }
+        let other = set.negated || set.ranges.len() > 0 || set.word || set.digit || set.space || set.not_word || set.not_digit || set.not_space || set.fold
+        re.first_low = re.first_low | low
+        re.first_high = re.first_high | high
+        if other { re.first_other = true }
+    }
+}
+
+// ---- matching ----
+
+/// Whether step `s`, which takes one character, accepts `c`.
+@inline
+fn Regex.accepts(re: Regex, k: Chars, s: Step, c: u32) -> bool {
+    if s.op == OP_CHAR { return c == s.a }
+    if s.op == OP_SET { return re.sets[s.a.to_u64()].contains(k, c) }
+    if s.op == OP_ANY { return c != 10 }
+    k.fold(c) == s.a
+}
+
+/// Tries the steps from `pc` at place `at` of `text`. Returns where the match ends, or `MISS`. With `whole`
+/// the match must reach the end of the text. A match that covers nothing and ends at `bar` does not count.
+fn Regex.run(re: Regex, k: Chars, text: [u32], pc: u64, at: u64, mut m: Matcher, whole: bool, bar: u64) -> u64 {
+    let base = m.stack.len()
+    let n = text.len()
+    let pc = pc
+    let pos = at
+    while true {
+        let s = re.steps[pc]
+        let ok = true
+        if s.op == OP_CHAR {
+            if pos < n && text[pos] == s.a {
+                pos += 1
+                pc += 1
+            } else {
+                ok = false
+            }
+        } else if s.op == OP_SET || s.op == OP_ANY || s.op == OP_CHAR_FOLD {
+            if pos < n && re.accepts(k, s, text[pos]) {
+                pos += 1
+                pc += 1
+            } else {
+                ok = false
+            }
+        } else if s.op == OP_SPLIT {
+            m.stack.push(Open { kind: 0, pc: pc.to_u32().wrapping_add(s.b), pos: pos.to_u32(), x: 0 })
+            pc = pc.to_u32().wrapping_add(s.a).to_u64()
+        } else if s.op == OP_JUMP {
+            pc = pc.to_u32().wrapping_add(s.a).to_u64()
+        } else if s.op == OP_SAVE {
+            let slot = s.a.to_u64()
+            m.stack.push(Open { kind: 1, pc: 0, pos: s.a, x: m.caps[slot] })
+            m.caps[slot] = pos.to_u32()
+            pc += 1
+        } else if s.op == OP_REPEAT {
+            let one = re.steps[pc + 1]
+            let most = if s.c.to_u64() == NO_LIMIT { n } else { std.num.min(n, pos + s.c.to_u64()) }
+            let end = pos
+            while end < most && re.accepts(k, one, text[end]) { end += 1 }
+            let least = pos + s.b.to_u64()
+            if end < least {
+                ok = false
+            } else {
+                if end > least { m.stack.push(Open { kind: 2, pc: (pc + 2).to_u32(), pos: end.to_u32(), x: least.to_u32() }) }
+                pos = end
+                pc += 2
+            }
+        } else if s.op == OP_START {
+            if pos == 0 { pc += 1 } else { ok = false }
+        } else if s.op == OP_END {
+            if pos == n || (pos + 1 == n && text[pos] == 10) { pc += 1 } else { ok = false }
+        } else if s.op == OP_WORD_EDGE || s.op == OP_NOT_WORD_EDGE {
+            let before = pos > 0 && k.is_word(text[pos - 1])
+            let after = pos < n && k.is_word(text[pos])
+            if (before != after) == (s.op == OP_WORD_EDGE) { pc += 1 } else { ok = false }
+        } else if s.op == OP_LOOK {
+            let behind = s.b & 1 != 0
+            let width = s.c.to_u64()
+            let found = if behind && pos < width { false } else {
+                re.run(k, text, pc + 1, if behind { pos - width } else { pos }, mut m, false, MISS) != MISS
+            }
+            if found != (s.b & 2 != 0) { pc += s.a.to_u64() } else { ok = false }
+        } else if s.op == OP_SAME_AS {
+            let g = s.a.to_u64()
+            if m.caps[g * 2 + 1] == NONE {
+                ok = false
+            } else {
+                let from = m.caps[g * 2].to_u64()
+                let size = m.caps[g * 2 + 1].to_u64() - from
+                if pos + size > n {
+                    ok = false
+                } else {
+                    for i in 0..size { if text[from + i] != text[pos + i] { ok = false } }
+                    if ok {
+                        pos += size
+                        pc += 1
+                    }
+                }
+            }
+        } else if s.op == OP_IF_GROUP {
+            if m.caps[s.a.to_u64() * 2 + 1] != NONE { pc += 1 } else { pc += s.b.to_u64() }
+        } else {
+            // OP_MATCH
+            if (whole && pos != n) || (pos == at && pos == bar) {
+                ok = false
+            } else {
+                m.stack.truncate(base)
+                return pos
+            }
+        }
+        if ok { continue }
+        // Back to the last open choice.
+        while true {
+            if m.stack.len() == base { return MISS }
+            let o = m.stack[m.stack.len() - 1]
+            m.stack.truncate(m.stack.len() - 1)
+            if o.kind == 1 {
+                m.caps[o.pos.to_u64()] = o.x
+                continue
+            }
+            pc = o.pc.to_u64()
+            pos = o.pos.to_u64()
+            if o.kind == 2 {
+                pos -= 1
+                if pos > o.x.to_u64() { m.stack.push(Open { kind: 2, pc: o.pc, pos: pos.to_u32(), x: o.x }) }
+            }
+            break
+        }
+    }
+    MISS
+}
+
+fn Regex.ready(re: Regex, mut m: Matcher) {
+    while m.caps.len() < re.groups * 2 { m.caps.push(NONE) }
+    for i in 0..re.groups * 2 { m.caps[i] = NONE }
+}
+
+/// `re.match`: the pattern at the start of `text`.
+pub fn Regex.matches(re: Regex, k: Chars, text: [u32], mut m: Matcher) -> bool {
+    re.ready(mut m)
+    re.run(k, text, 0, 0, mut m, false, MISS) != MISS
+}
+
+@inline
+fn Regex.may_start(re: Regex, c: u32) -> bool {
+    if c < 64 { re.first_low >> c.to_u64() & 1 != 0 } else if c < 128 { re.first_high >> (c - 64).to_u64() & 1 != 0 } else { re.first_other }
+}
+
+/// Whether a match could begin in a text that has the characters given: a bit for each below 128, and
+/// whether any is above.
+pub fn Regex.can_start(re: Regex, low: u64, high: u64, other: bool) -> bool {
+    re.empty || re.first_low & low != 0 || re.first_high & high != 0 || (re.first_other && other)
+}
+
+/// `re.search` from place `from`: the first match in `text` at or after it. `bar` as in `run`.
+pub fn Regex.search_from(re: Regex, k: Chars, text: [u32], from: u64, mut m: Matcher, bar: u64) -> bool {
+    re.ready(mut m)
+    let n = text.len()
+    let at = from
+    while at <= n {
+        if !re.empty {
+            while at < n && !re.may_start(text[at]) { at += 1 }
+            if at == n { return false }
+        }
+        if re.run(k, text, 0, at, mut m, false, bar) != MISS { return true }
+        at += 1
+    }
+    false
+}
+
+/// `re.search`.
+pub fn Regex.search(re: Regex, k: Chars, text: [u32], mut m: Matcher) -> bool { re.search_from(k, text, 0, mut m, MISS) }
+
+/// Where a walk over all the matches in a text stands: `re.sub` and `re.finditer`.
+///
+///     let w = Walk.new()
+///     while re.next(k, text, mut w, mut m) {
+///         w.keep(text, m, mut out)        // the text before this match
+///         ...                             // what the match becomes
+///     }
+///     w.rest(text, mut out)
+@derive(Copy) pub struct Walk {
+    /// Where the next match is sought.
+    priv at: u64
+    /// Up to here the text is in the result.
+    priv copied: u64
+    /// A match that covers nothing does not count here: the one before ended here.
+    priv bar: u64
+}
+
+pub fn Walk.new() -> Walk { Walk { at: 0, copied: 0, bar: MISS } }
+
+/// The next match, as `re.finditer` gives them.
+pub fn Regex.next(re: Regex, k: Chars, text: [u32], mut w: Walk, mut m: Matcher) -> bool {
+    if w.at > text.len() || !re.search_from(k, text, w.at, mut m, w.bar) { return false }
+    let end = m.end(0)
+    // After a match that covers nothing, the search goes on at the same place but must take something there.
+    w.bar = if end == m.start(0) { end } else { MISS }
+    w.at = end
+    true
+}
+
+/// Adds the text between the match before and this one.
+pub fn Walk.keep(mut w: Walk, text: [u32], m: Matcher, mut out: Vec<u32>) {
+    for i in w.copied..m.start(0) { out.push(text[i]) }
+    w.copied = m.end(0)
+}
+
+/// Adds the text after the last match.
+pub fn Walk.rest(w: Walk, text: [u32], mut out: Vec<u32>) {
+    for i in w.copied..text.len() { out.push(text[i]) }
+}

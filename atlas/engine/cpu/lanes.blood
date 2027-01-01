@@ -1,0 +1,311 @@
+/// Four numbers at a time: what a neural network needs between its matrix products.
+namespace voca
+
+@inline(always) fn lanes(xs: [f32], at: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(xs, at) }
+@inline(always) fn all(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+/// `a * b + c`.
+@inline(always) fn mla(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.fma(a, b, c) }
+@inline(always) fn most(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.max(a, b) }
+@inline(always) fn least(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.min(a, b) }
+
+/// The same eight at a time, for the loops that take most of the time where the processor has registers that
+/// wide. Each number is worked out exactly as with four, so the results are the same bit for bit.
+@inline(always) fn lanes8(xs: [f32], at: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(xs, at) }
+@inline(always) fn all8(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+@inline(always) fn mla8(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.fma(a, b, c) }
+
+/// A score that takes a position out of the attention.
+const NEVER: f32 = -1e30
+
+/// `e^x`, right to about 3 parts in 10 million. Below -87 it stays at the smallest normal number.
+@inline(always) @overflow(wrap)
+fn exp(v: simd<f32, 4>) -> simd<f32, 4> {
+    let x = most(v, all(-87.0))
+    // Adding this constant rounds to a whole number and leaves it in the low bits.
+    let magic = all(12582912.0)
+    let t = mla(x, all(1.442695), magic)
+    let n = t - magic
+    let r = mla(n, all(-1.4286068e-6), mla(n, all(-0.693145751953125), x))
+    let p = mla(all(0.0013888889), r, all(0.0083333333))
+    let p = mla(p, r, all(0.041666667))
+    let p = mla(p, r, all(0.1666666))
+    let p = mla(p, r, all(0.5))
+    let p = mla(p, r, all(1.0))
+    let p = mla(p, r, all(1.0))
+    let raw: [u8; 16] = [0; 16]
+    t.store(mut raw, 0)
+    let bits = (std.simd.u32x4.load(raw, 0) << std.simd.u32x4.splat(23)) + std.simd.u32x4.splat(0x3f800000)
+    bits.store(mut raw, 0)
+    p * std.simd.f32x4.load(raw, 0)
+}
+
+/// `exp` for eight numbers.
+@inline(always) @overflow(wrap)
+fn exp8(v: simd<f32, 8>) -> simd<f32, 8> {
+    let x = std.simd.f32x8.max(v, all8(-87.0))
+    let magic = all8(12582912.0)
+    let t = mla8(x, all8(1.442695), magic)
+    let n = t - magic
+    let r = mla8(n, all8(-1.4286068e-6), mla8(n, all8(-0.693145751953125), x))
+    let p = mla8(all8(0.0013888889), r, all8(0.0083333333))
+    let p = mla8(p, r, all8(0.041666667))
+    let p = mla8(p, r, all8(0.1666666))
+    let p = mla8(p, r, all8(0.5))
+    let p = mla8(p, r, all8(1.0))
+    let p = mla8(p, r, all8(1.0))
+    let raw: [u8; 32] = [0; 32]
+    t.store(mut raw, 0)
+    let bits = (std.simd.u32x8.load(raw, 0) << std.simd.u32x8.splat(23)) + std.simd.u32x8.splat(0x3f800000)
+    bits.store(mut raw, 0)
+    p * std.simd.f32x8.load(raw, 0)
+}
+
+/// `gelu` for eight numbers.
+@inline(always)
+fn gelu8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let z = std.simd.f32x8.max(x, -x) * all8(0.70710678)
+    let t = all8(1.0) / mla8(z, all8(0.3275911), all8(1.0))
+    let p = mla8(all8(1.061405429), t, all8(-1.453152027))
+    let p = mla8(p, t, all8(1.421413741))
+    let p = mla8(p, t, all8(-0.284496736))
+    let p = mla8(p, t, all8(0.254829592))
+    let tail = p * t * all8(0.5) * exp8(-z * z)
+    x * std.simd.f32x8.select(x > all8(0.0), all8(1.0) - tail, tail)
+}
+
+/// The exact GELU, `x` times the normal distribution's share below `x`, right to about 2 parts in 10 million
+/// of `x`. The share comes from Abramowitz and Stegun's formula 7.1.26 for the error function.
+@inline(always)
+fn gelu(x: simd<f32, 4>) -> simd<f32, 4> {
+    let z = most(x, -x) * all(0.70710678)
+    let t = all(1.0) / mla(z, all(0.3275911), all(1.0))
+    let p = mla(all(1.061405429), t, all(-1.453152027))
+    let p = mla(p, t, all(1.421413741))
+    let p = mla(p, t, all(-0.284496736))
+    let p = mla(p, t, all(0.254829592))
+    let tail = p * t * all(0.5) * exp(-z * z)
+    x * std.simd.f32x4.select(x > all(0.0), all(1.0) - tail, tail)
+}
+
+/// The cosine and the sine of an angle within a quarter turn of 0, right to about 1 part in 10 million: with
+/// no turns to take off, this is a third of the work of `turn`.
+@inline(always)
+fn swing(x: simd<f32, 4>) -> (simd<f32, 4>, simd<f32, 4>) {
+    let s = x * x
+    let p = mla(all(-2.5052108e-8), s, all(2.7557319e-6))
+    let p = mla(p, s, all(-1.9841270e-4))
+    let p = mla(p, s, all(0.0083333333))
+    let p = mla(p, s, all(-0.16666667))
+    let sin = mla(p * s, x, x)
+    let p = mla(all(2.0876757e-9), s, all(-2.7557319e-7))
+    let p = mla(p, s, all(2.4801587e-5))
+    let p = mla(p, s, all(-0.0013888889))
+    let p = mla(p, s, all(0.041666667))
+    let p = mla(p, s, all(-0.5))
+    (mla(p, s, all(1.0)), sin)
+}
+
+/// The cosine and the sine of each lane together. For any angle up
+/// to a few thousand turns, right to about 2 parts in 10 million.
+@inline(always) @overflow(wrap)
+fn turn(x: simd<f32, 4>) -> (simd<f32, 4>, simd<f32, 4>) {
+    // Takes off whole quarter turns, in two steps to keep the precision, which leaves an eighth either way.
+    // Adding the constant rounds to a whole number and leaves it in the low bits.
+    let magic = all(12582912.0)
+    let t = mla(x, all(0.63661977), magic)
+    let n = t - magic
+    let r = mla(n, all(4.371139e-8), mla(n, all(-1.5707964), x))
+    let s = r * r
+    let p = mla(all(2.7557319e-6), s, all(-1.9841270e-4))
+    let p = mla(p, s, all(0.0083333333))
+    let p = mla(p, s, all(-0.16666667))
+    let sin = mla(p * s, r, r)
+    let p = mla(all(2.4801587e-5), s, all(-0.0013888889))
+    let p = mla(p, s, all(0.041666667))
+    let p = mla(p, s, all(-0.5))
+    let cos = mla(p, s, all(1.0))
+    // An odd number of quarters swaps the two. The sign of each comes from which quarter it is.
+    let raw: [u8; 16] = [0; 16]
+    t.store(mut raw, 0)
+    let quarter = std.simd.u32x4.load(raw, 0)
+    let one = std.simd.u32x4.splat(1)
+    let two = std.simd.u32x4.splat(2)
+    let odd = (quarter & one) == one
+    let a = std.simd.f32x4.select(odd, sin, cos)
+    let b = std.simd.f32x4.select(odd, cos, sin)
+    a.store(mut raw, 0)
+    (std.simd.u32x4.load(raw, 0) ^ (((quarter + one) & two) << std.simd.u32x4.splat(30))).store(mut raw, 0)
+    let a = std.simd.f32x4.load(raw, 0)
+    b.store(mut raw, 0)
+    (std.simd.u32x4.load(raw, 0) ^ ((quarter & two) << std.simd.u32x4.splat(30))).store(mut raw, 0)
+    (a, std.simd.f32x4.load(raw, 0))
+}
+
+/// `swing` for eight numbers.
+@inline(always)
+fn swing8(x: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>) {
+    let s = x * x
+    let p = mla8(all8(-2.5052108e-8), s, all8(2.7557319e-6))
+    let p = mla8(p, s, all8(-1.9841270e-4))
+    let p = mla8(p, s, all8(0.0083333333))
+    let p = mla8(p, s, all8(-0.16666667))
+    let sin = mla8(p * s, x, x)
+    let p = mla8(all8(2.0876757e-9), s, all8(-2.7557319e-7))
+    let p = mla8(p, s, all8(2.4801587e-5))
+    let p = mla8(p, s, all8(-0.0013888889))
+    let p = mla8(p, s, all8(0.041666667))
+    let p = mla8(p, s, all8(-0.5))
+    (mla8(p, s, all8(1.0)), sin)
+}
+
+/// `turn` for eight numbers.
+@inline(always) @overflow(wrap)
+fn turn8(x: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>) {
+    let magic = all8(12582912.0)
+    let t = mla8(x, all8(0.63661977), magic)
+    let n = t - magic
+    let r = mla8(n, all8(4.371139e-8), mla8(n, all8(-1.5707964), x))
+    let s = r * r
+    let p = mla8(all8(2.7557319e-6), s, all8(-1.9841270e-4))
+    let p = mla8(p, s, all8(0.0083333333))
+    let p = mla8(p, s, all8(-0.16666667))
+    let sin = mla8(p * s, r, r)
+    let p = mla8(all8(2.4801587e-5), s, all8(-0.0013888889))
+    let p = mla8(p, s, all8(0.041666667))
+    let p = mla8(p, s, all8(-0.5))
+    let cos = mla8(p, s, all8(1.0))
+    let raw: [u8; 32] = [0; 32]
+    t.store(mut raw, 0)
+    let quarter = std.simd.u32x8.load(raw, 0)
+    let one = std.simd.u32x8.splat(1)
+    let two = std.simd.u32x8.splat(2)
+    let odd = (quarter & one) == one
+    let a = std.simd.f32x8.select(odd, sin, cos)
+    let b = std.simd.f32x8.select(odd, cos, sin)
+    a.store(mut raw, 0)
+    (std.simd.u32x8.load(raw, 0) ^ (((quarter + one) & two) << std.simd.u32x8.splat(30))).store(mut raw, 0)
+    let a = std.simd.f32x8.load(raw, 0)
+    b.store(mut raw, 0)
+    (std.simd.u32x8.load(raw, 0) ^ ((quarter & two) << std.simd.u32x8.splat(30))).store(mut raw, 0)
+    (a, std.simd.f32x8.load(raw, 0))
+}
+
+@inline(always)
+fn sum(xs: [f32]) -> f32 {
+    let s = all(0.0)
+    for i in 0..xs.len() / 4 { s = s + lanes(xs, i * 4) }
+    s.reduce_add()
+}
+
+/// Layer norm of each row of `by.n` numbers: `(x - mean) / deviation * weight + bias`. Four rows at a time:
+/// a row's sums are added up four numbers after four, each waiting for the one before, and four rows' sums
+/// can wait side by side.
+fn norm_rows(xs: [f32], by: Linear, mut out: [f32]) {
+    let w = by.n
+    let rows = xs.len() / w
+    for q in 0..rows / 4 { norm_four(xs[q * 4 * w..(q + 1) * 4 * w], by.w, by.b, mut out[q * 4 * w..(q + 1) * 4 * w]) }
+    for r in rows / 4 * 4..rows { norm_row(xs[r * w..(r + 1) * w], by.w, by.b, mut out[r * w..(r + 1) * w]) }
+}
+
+/// `norm_row` for four rows one after another in `from`, with every sum made in the same order as there.
+@inline(always)
+fn norm_four(from: [f32], weight: [f32], bias: [f32], mut to: [f32]) {
+    let w = weight.len()
+    assert from.len() == 4 * w && to.len() == 4 * w && bias.len() == w
+    let scale = 1.0 / w.to_f32()
+    let groups = w / 4
+    let (s0, s1, s2, s3) = (all(0.0), all(0.0), all(0.0), all(0.0))
+    for i in 0..groups {
+        s0 = s0 + lanes(from, i * 4)
+        s1 = s1 + lanes(from, w + i * 4)
+        s2 = s2 + lanes(from, 2 * w + i * 4)
+        s3 = s3 + lanes(from, 3 * w + i * 4)
+    }
+    let (m0, m1, m2, m3) = (all(s0.reduce_add() * scale), all(s1.reduce_add() * scale), all(s2.reduce_add() * scale), all(s3.reduce_add() * scale))
+    let (q0, q1, q2, q3) = (all(0.0), all(0.0), all(0.0), all(0.0))
+    for i in 0..groups {
+        let (d0, d1, d2, d3) = (lanes(from, i * 4) - m0, lanes(from, w + i * 4) - m1, lanes(from, 2 * w + i * 4) - m2, lanes(from, 3 * w + i * 4) - m3)
+        q0 = mla(d0, d0, q0)
+        q1 = mla(d1, d1, q1)
+        q2 = mla(d2, d2, q2)
+        q3 = mla(d3, d3, q3)
+    }
+    let means = [m0, m1, m2, m3]
+    let squares = [q0, q1, q2, q3]
+    for r in 0..4 {
+        let k = all(1.0 / (squares[r].reduce_add() * scale + 1e-5).sqrt())
+        let mean = means[r]
+        for i in 0..groups { mla((lanes(from, r * w + i * 4) - mean) * k, lanes(weight, i * 4), lanes(bias, i * 4)).store_slice(mut to, r * w + i * 4) }
+    }
+}
+
+@inline(always)
+fn norm_row(from: [f32], weight: [f32], bias: [f32], mut to: [f32]) {
+    let w = weight.len()
+    let scale = 1.0 / w.to_f32()
+    let mean = all(sum(from) * scale)
+    let squares = all(0.0)
+    for i in 0..w / 4 {
+        let d = lanes(from, i * 4) - mean
+        squares = mla(d, d, squares)
+    }
+    let k = all(1.0 / (squares.reduce_add() * scale + 1e-5).sqrt())
+    for i in 0..w / 4 { mla((lanes(from, i * 4) - mean) * k, lanes(weight, i * 4), lanes(bias, i * 4)).store_slice(mut to, i * 4) }
+}
+
+/// Turns scores into shares that add up to 1. The length is a multiple of 4. The powers are worked out eight
+/// at a time and added up four after four, as they always were.
+@inline(always)
+fn softmax(mut xs: [f32]) {
+    let n = xs.len() / 4
+    let top = lanes(xs, 0)
+    for i in 1..n { top = most(top, lanes(xs, i * 4)) }
+    let peak = top.reduce_max()
+    for i in 0..n / 2 { exp8(lanes8(xs, i * 8) - all8(peak)).store_slice(mut xs, i * 8) }
+    if n % 2 == 1 { exp(lanes(xs, n * 4 - 4) - all(peak)).store_slice(mut xs, n * 4 - 4) }
+    let total = all(0.0)
+    for i in 0..n { total = total + lanes(xs, i * 4) }
+    let k = 1.0 / total.reduce_add()
+    for i in 0..n / 2 { (lanes8(xs, i * 8) * all8(k)).store_slice(mut xs, i * 8) }
+    if n % 2 == 1 { (lanes(xs, n * 4 - 4) * all(k)).store_slice(mut xs, n * 4 - 4) }
+}
+
+fn gelu_all(mut xs: [f32]) {
+    let n = xs.len() / 4
+    for i in 0..n / 2 { gelu8(lanes8(xs, i * 8)).store_slice(mut xs, i * 8) }
+    if n % 2 == 1 { gelu(lanes(xs, n * 4 - 4)).store_slice(mut xs, n * 4 - 4) }
+}
+
+/// `to += from`, for whole groups of four. Plain loops over slices of one length, here and below, which the
+/// compiler turns into vector code as wide as the processor has.
+fn add(from: [f32], mut to: [f32]) {
+    let n = from.len() / 4 * 4
+    assert to.len() >= n
+    for i in 0..n { to[i] += from[i] }
+}
+
+fn copy(from: [f32], mut to: [f32]) {
+    let n = from.len()
+    assert to.len() >= n
+    for i in 0..n { to[i] = from[i] }
+}
+
+/// Clears whole groups of four.
+fn zero(mut xs: [f32]) {
+    let n = xs.len() / 4 * 4
+    for i in 0..n { xs[i] = 0.0 }
+}
+
+/// Rotary angles for `count` positions and `half` pairs: for each position its cosines, then its sines.
+fn turns(count: u64, half: u64) -> Vec<f32> {
+    let out = Vec.filled<f32>(count * half * 2, 0.0)
+    for p in 0..count {
+        for i in 0..half {
+            // The original multiplies in 32 bits, so this does too.
+            let angle = (p.to_f32() * std.f64.exp(-9.210340371976184 * i.to_f64() / half.to_f64()).to_f32()).to_f64()
+            out[(p * 2) * half + i] = angle.cos().to_f32()
+            out[(p * 2 + 1) * half + i] = angle.sin().to_f32()
+        }
+    }
+    move out
+}

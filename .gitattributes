@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bin binary
+*.wav binary
+*.q8 binary
+*.vsix binary
+bin/* binary

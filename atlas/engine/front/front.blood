@@ -1,0 +1,123 @@
+/// The text front end: text -> the sentences to say, each as the ids the voice takes, the stress of each
+/// id and whether it is a vowel. The output is that of the Python reference (`tiny_voca` with the
+/// `dizione` phonemizer), id for id.
+///
+///     let d = Data.load(std.sys.Fs.read("front.bin")?)       // once
+///     let s = Scratch.new()
+///     let said = speak(d, text, mut s)
+///     for sentence in said.sentences { .. sentence.ids, .stress, .vowel, .ends_paragraph .. }
+namespace front
+
+/// The most ids the voice takes in one go; a longer sentence is cut.
+pub const MOST_IDS: u64 = 500
+
+/// Reads the stretch `at` of the tidied text `t`, in smaller pieces if it is too long, and adds what is
+/// said to `out`. A single word too long to say is left out; `skipped` counts them.
+fn say_part(d: Data, mut s: Scratch, common: std.sync.Mutex<Found>, t: [u32], at: Run, mut out: Vec<Sentence>, mut skipped: u64) {
+    s.w.text.clear()
+    for i in at.from..at.to { s.w.text.push(t[i]) }
+    if read(d, mut s, common) is .Some(said) {
+        if said.ids.len() <= MOST_IDS {
+            out.push(move said)
+            return
+        }
+        let pieces = shorter(t, at)
+        if pieces.len() == 0 { skipped += 1 }
+        for piece in pieces { say_part(d, mut s, common, t, piece, mut out, mut skipped) }
+    }
+}
+
+/// The text ready to be cut: its characters, tidied, and its sentences.
+pub struct Cut { t: Vec<u32>, parts: Vec<Part> }
+
+pub fn cut(d: Data, text: [u8]) -> Cut {
+    let t: Vec<u32> = []
+    let breaks: Vec<u64> = []
+    tidy(d.chars, text, mut t, mut breaks)
+    let parts = sentences(d.chars, t, breaks)
+    Cut { t, parts }
+}
+
+/// What a stretch of the sentences came to.
+pub struct Said {
+    pub sentences: Vec<Sentence>
+    /// A paragraph ended before the first of them was said: the sentence before these ends one.
+    starts_paragraph: bool
+    /// Single words too long to say, which were left out.
+    pub skipped: u64
+}
+
+/// Reads sentences `from` up to `to` of `c`.
+fn say_parts(d: Data, mut s: Scratch, common: std.sync.Mutex<Found>, c: Cut, from: u64, to: u64) -> Said {
+    let out = Said { sentences: [], starts_paragraph: false, skipped: 0 }
+    for i in from..to {
+        let part = c.parts[i]
+        say_part(d, mut s, common, c.t, part.at, mut out.sentences, mut out.skipped)
+        if !part.ends_paragraph { continue }
+        // A sentence with nothing to say hands the end of its paragraph to the one before.
+        let n = out.sentences.len()
+        if n > 0 { out.sentences[n - 1].ends_paragraph = true } else { out.starts_paragraph = true }
+    }
+    move out
+}
+
+/// The sentences of `text` (UTF-8), in order, on this task.
+pub fn speak(d: Data, text: [u8], mut s: Scratch) -> Said {
+    let c = cut(d, text)
+    let ahead = Ahead.new()
+    look_ahead(d, c.t, 0, c.t.len(), mut ahead)
+    let new: Vec<Vec<u8>> = [spelling.clone() for spelling in ahead.spellings if !s.found.knows(spelling)]
+    let spellings = longest_first(new)
+    let symbols = d.ask(spellings)
+    for i in 0..spellings.len() { s.found.learn(spellings[i], symbols[i]) }
+    // With one task there is nobody to share new words with; `s` keeps them from call to call.
+    let common = std.sync.Mutex.new(Found.new())
+    let said = say_parts(d, mut s, common, c, 0, c.parts.len())
+    let _ = std.sync.Mutex.into_inner(move common)
+    move said
+}
+
+/// Looks through `t[from..to]` for the words the model will be asked about, so that it can be asked about
+/// several at once before the reading starts: that is far quicker than one at a time as they come up.
+/// Words are taken roughly as the reading will form them: letters, the apostrophes inside, accents off.
+fn look_ahead(d: Data, t: [u32], from: u64, to: u64, mut ahead: Ahead) {
+    let k = d.chars
+    let word: Vec<u8> = []
+    let letters: Vec<u32> = []
+    let apart: Vec<u32> = []
+    for i in from..=to {
+        let c: u32 = if i < to { t[i] } else { ' ' }
+        if ascii_letter(c) {
+            word.push(ascii_low(c).to_u8())
+            continue
+        }
+        if word.len() == 0 && (c < 128 || !k.is_alpha(c)) { continue }
+        if (c == '\'' || c == 0x2019) && i + 1 < to && ascii_letter(t[i + 1]) {
+            word.push('\'')
+            continue
+        }
+        if c >= 128 && k.is_alpha(c) {
+            letters.clear()
+            plain_letter(k, c, mut letters, mut apart)
+            if ascii_letter(letters[0]) {
+                for x in letters { word.push(ascii_low(x).to_u8()) }
+                continue
+            }
+        }
+        if word.len() > 0 { d.look_ahead(word, mut ahead) }
+        word.clear()
+    }
+}
+
+/// `spellings` with the longest first: the model reads words of like length side by side.
+fn longest_first(spellings: [Vec<u8>]) -> Vec<Vec<u8>> {
+    let longest: u64 = 0
+    for spelling in spellings { longest = std.num.max(longest, spelling.len()) }
+    let out: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(spellings.len())
+    let size = longest
+    while size > 0 {
+        for spelling in spellings { if spelling.len() == size { out.push(spelling.clone()) } }
+        size -= 1
+    }
+    move out
+}

@@ -1,0 +1,542 @@
+/// What the rewriting of a text into words needs: the hand-written tables (abbreviations, units, chat
+/// spellings, file endings), the lists of words that decide a reading, the patterns, and the scratch space of
+/// one task. The rules themselves are in `rewrite.blood`, `figures.blood` and `tokens.blood`.
+namespace front
+
+// Private-use characters that carry decisions through the rewriting: letters to be named stand between
+// SPELL and END, a pronunciation given in the text is one character (its number added to INLINE_BASE)
+// between two INLINE, FORMULA_SIGN is a "$" that closes a formula, ANGLE_MARK an angle bracket that
+// encloses something, and IS stands after the first value of a comparison.
+const SPELL: u32 = 0xE000
+const END: u32 = 0xE001
+const INLINE: u32 = 0xE003
+const FORMULA_SIGN: u32 = 0xE004
+const ANGLE_MARK: u32 = 0xE005
+const IS: u32 = 0xE006
+const INLINE_BASE: u32 = 0xE100
+
+const ELLIPSIS: u32 = 0x2026
+const LONG_DASH: u32 = 0x2014
+
+// When an abbreviation is read as its words (second column of abbreviations.txt).
+const WHEN_ALWAYS: u8 = 0
+const WHEN_TITLE: u8 = 1
+const WHEN_NUMBER: u8 = 2
+const WHEN_SMALL: u8 = 3
+
+struct Abbreviation { when: u8, words: Vec<u32> }
+struct Unit { one: Vec<u32>, many: Vec<u32> }
+struct Money { one: str, many: str, cent: str, cents: str }
+
+pub struct Rules {
+    p: Patterns
+    abbreviations: Names
+    abbreviation_rows: Vec<Abbreviation>
+    /// Units in lower case, and those written in one letter case only; both give a row of `unit_rows`.
+    units: Names
+    exact_units: Names
+    unit_rows: Vec<Unit>
+    /// Chat spellings and what is said for each ("-" for nothing); `replies` are read so only as a reply.
+    chat: Names
+    chat_rows: Vec<Vec<u8>>
+    replies: Names
+    /// File endings; 1 for one said as a word ("dot com"), 0 for one said in letters.
+    endings: Names
+
+    number_names: Names
+    not_a_noun: Names
+    page_like: Names
+    capital_pairs: Names
+    sounds: Names
+    clause_openers: Names
+    sentence_starters: Names
+    year_context: Names
+    cardinal_after: Names
+    labelled: Names
+    roman: Names
+    leading_apostrophe: Names
+    phone_words: Names
+    phone_links: Names
+    pin_words: Names
+    strong_words: Names
+    weak_words: Names
+    link_words: Names
+    not_counted: Names
+    numbered: Names
+    date_before: Names
+    ratio_words: Names
+    duration_words: Names
+    clock_words: Names
+    capital_words: Names
+    short_words: Names
+    initialisms: Names
+    months: Names
+    days: Names
+    /// The signs and codes of money; `money_names` has the words for each.
+    currencies: Names
+    accented: Names
+}
+
+fn chars_of(b: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    decode_utf8(b, mut out)
+    move out
+}
+
+fn utf8_of(text: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in text { push_utf8(mut out, c) }
+    move out
+}
+
+/// The units as one pattern, the longest first so that "km" is found before "k".
+fn unit_pattern(names: Vec<Vec<u32>>) -> str {
+    let sorted: Vec<Vec<u32>> = []
+    for name in names {
+        // What `re.escape` does.
+        let escaped: Vec<u32> = []
+        for c in name {
+            if c < 128 && (has_byte("()[]{}?*+-|^$\\.&~# ", c.to_u8()) || (c >= 9 && c <= 13)) { escaped.push('\\') }
+            escaped.push(c)
+        }
+        let at: u64 = 0
+        let same = false
+        while at < sorted.len() {
+            let order = before_in_order(escaped, sorted[at])
+            if order == 0 { same = true }
+            if order <= 0 { break }
+            at += 1
+        }
+        if !same { let _ = try sorted.insert(at, move escaped) }
+    }
+    let out: Vec<u8> = []
+    for i in 0..sorted.len() {
+        if i > 0 { out.push('|') }
+        out.push_bytes(utf8_of(sorted[i]))
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// -1 when `a` stands before `b` among the units (longer first, then by its characters), 0 when they are the same.
+fn before_in_order(a: [u32], b: [u32]) -> i64 {
+    if a.len() != b.len() { return if a.len() > b.len() { -1 } else { 1 } }
+    for i in 0..a.len() { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
+    0
+}
+
+fn Rules.load(k: Chars, raw: [u8]) -> Rules {
+    let abbreviations = Names.new()
+    let abbreviation_rows: Vec<Abbreviation> = []
+    for row in rows(section(raw, SECTION_ABBREVIATIONS)) {
+        let when = if is(row[1], "title") { WHEN_TITLE } else if is(row[1], "number") { WHEN_NUMBER } else if is(row[1], "small") { WHEN_SMALL } else { WHEN_ALWAYS }
+        abbreviations.add(row[0], abbreviation_rows.len().to_u32())
+        abbreviation_rows.push(Abbreviation { when, words: chars_of(row[2]) })
+    }
+    let units = Names.new()
+    let exact_units = Names.new()
+    let unit_rows: Vec<Unit> = []
+    let unit_names: Vec<Vec<u32>> = []
+    for row in rows(section(raw, SECTION_UNITS)) {
+        let name = chars_of(row[0])
+        if row.len() > 3 && is(row[3], "exact") {
+            exact_units.add(row[0], unit_rows.len().to_u32())
+        } else {
+            name = [k.lower(c) for c in name]
+            units.add(utf8_of(name), unit_rows.len().to_u32())
+        }
+        unit_names.push(move name)
+        unit_rows.push(Unit { one: chars_of(row[1]), many: chars_of(row[2]) })
+    }
+    let chat = Names.new()
+    let chat_rows: Vec<Vec<u8>> = []
+    let replies = Names.new()
+    for row in rows(section(raw, SECTION_CHAT)) {
+        chat.add(row[0], chat_rows.len().to_u32())
+        let nothing: [u8] = "-"
+        chat_rows.push(if row.len() > 1 { row[1].clone() } else { nothing.to_vec() })
+        if row.len() > 2 { replies.add(row[0], 0) }
+    }
+    let endings = Names.new()
+    for row in rows(section(raw, SECTION_ENDINGS)) { endings.add(row[0], if row.len() > 1 && is(row[1], "word") { 1 } else { 0 }) }
+    Rules {
+        p: Patterns.load(k, unit_pattern(unit_names)),
+        abbreviations, abbreviation_rows, units, exact_units, unit_rows, chat, chat_rows, replies, endings,
+        number_names: Names.of("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred"),
+        // Words after an amount that show it does not describe a noun: "the $500 will be returned".
+        not_a_noun: Names.of("will would is was are were has had have can could should may might must shall did does do to for in on at of from and or but nor that which who whom whose i you he she we they it me him them us back each a an the per now today yesterday tomorrow already more less extra plus off only as by with so then if when every monthly weekly yearly annually daily later instead too again upfront up down out over under into onto than before after since until while because just still also even here there this these those what where how why worth apiece total altogether is being been not no cash"),
+        page_like: Names.of("p pp fig vol ch sec"),
+        // Two capitals that are a word to say, not letters to name ("OH", "HI").
+        capital_pairs: Names.of("OK OH HI YO UH UM AH HA OW OX EH OI HM MM SH EX"),
+        // Sounds written without a vowel. "Ss" among them, or alone, is a hiss ("Sh! Ss! Tsk!").
+        sounds: Names.of("sh shh ss zz hm hmm mm tsk psst pfft hmph psh pssh"),
+        clause_openers: Names.of("if elif while when whenever where whether that because since as and or but so then think thinks thought know knows say says said suppose assume means implies hence thus therefore although though unless until once else also clearly obviously indeed here now again first next finally similarly otherwise however moreover"),
+        sentence_starters: Names.of("the he she it i we they this that there but and in on at a an if when what why how who my our you then so now after before however"),
+        year_context: Names.of("in since by from until till before after during around circa of year early late mid summer winter spring fall autumn class"),
+        cardinal_after: Names.of("war chapter part book volume act scene section phase type class level stage title article appendix world"),
+        labelled: Names.of("plan vitamin grade type option class section part team group exhibit appendix point model series hepatitis level"),
+        roman: roman_numbers(),
+        leading_apostrophe: Names.of("'em 'tis 'twas 'til 'cause 'bout 'round 'n"),
+        // Words that say what the number after them is. A telephone number, a PIN or a reference is read
+        // digit by digit; an amount is not.
+        phone_words: Names.of("call dial ring phone telephone tel mobile cell fax hotline text sms whatsapp"),
+        phone_links: Names.of("to on at or us me him her them back"),
+        pin_words: Names.of("code pin extension ext passcode password zip postcode cvv cvc otp"),
+        strong_words: Names.of("number id reference ref serial account tracking booking confirmation"),
+        weak_words: Names.of("order ticket invoice case claim policy receipt transaction parcel shipment container payment reservation membership customer batch lot item job issue bug request"),
+        link_words: Names.of("is was are were ends ending in with starts starting begins beginning"),
+        not_counted: Names.of("is was has does goes ships arrives departs leaves shows needs blocks remains includes contains says reads starts ends closes opens runs takes comes this his its us as yes plus minus less"),
+        numbered: Names.of("ref reference serial account order invoice tracking part model phone tel fax id room flight case ticket policy licence license booking customer vat tax reg registration"),
+        date_before: Names.of("on dated due until till by since from before after for shipped delivered arriving arrives arrive arrived expires expired ends ending starts starting begins beginning monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun"),
+        ratio_words: Names.of("ratio ratios scale odds aspect mix split proportion"),
+        duration_words: Names.of("lasted took duration runtime recording video clip track lap pace length long"),
+        clock_words: Names.of("window slot open opens opening hours shift session served service available booked appointment delivery arrive arrives arriving"),
+        capital_words: Names.of("IN ON AT TO OF BY OR IS AS IF NO SO WE HE MY ME DO GO UP AN AM PM BE IT US THE AND FOR BUT NOT ALL"),
+        short_words: Names.of("my to in on of go up no do me we us it is at by be so or an as if he hi ok"),
+        // Capitals read letter by letter although they also spell a word.
+        initialisms: Names.of("US IT AI ID UN EU UK LA AD BC AM PM OS PE PA MA LED SAT RIP ER RAF SAS UPS"),
+        // A month by its first three letters, and a day by the short form that is not in the abbreviations.
+        months: Names.of("jan feb mar apr may jun jul aug sep oct nov dec"),
+        days: Names.of("mon tue wed thu fri sat sun"),
+        currencies: Names.of("$ £ € ¥ ₹ USD EUR GBP JPY INR CHF CAD AUD CNY"),
+        // Words whose accent is the only sign of how they are read: without it "résumé" is "resume".
+        accented: Names.of("résumé resumé exposé rosé pâté maté saké lamé"),
+    }
+}
+
+/// The names of a kind of money and of its hundredth part, which some lack.
+fn money_names(row: u32) -> Money {
+    let dollar: u32 = 0
+    let pound: u32 = 1
+    let euro: u32 = 2
+    let yen: u32 = 3
+    let rupee: u32 = 4
+    // "USD" is "$", and so on.
+    let codes: [u32; 5] = [dollar, euro, pound, yen, rupee]
+    let kind = if row >= 5 && row < 10 { codes[(row - 5).to_u64()] } else { row }
+    if kind == dollar { return Money { one: "dollar", many: "dollars", cent: "cent", cents: "cents" } }
+    if kind == pound { return Money { one: "pound", many: "pounds", cent: "penny", cents: "pence" } }
+    if kind == euro { return Money { one: "euro", many: "euros", cent: "cent", cents: "cents" } }
+    if kind == yen { return Money { one: "yen", many: "yen", cent: "", cents: "" } }
+    if kind == rupee { return Money { one: "rupee", many: "rupees", cent: "paisa", cents: "paise" } }
+    if kind == 10 { return Money { one: "Swiss franc", many: "Swiss francs", cent: "centime", cents: "centimes" } }
+    if kind == 11 { return Money { one: "Canadian dollar", many: "Canadian dollars", cent: "cent", cents: "cents" } }
+    if kind == 12 { return Money { one: "Australian dollar", many: "Australian dollars", cent: "cent", cents: "cents" } }
+    Money { one: "yuan", many: "yuan", cent: "", cents: "" }
+}
+
+const ACCENTED_PHONES_NAMES: [str; 8] = ["R EH1 Z AH0 M EY2", "R EH1 Z AH0 M EY2", "EH2 K S P OW0 Z EY1", "R OW0 Z EY1", "P AA0 T EY1", "M AA1 T EY2",
+                          "S AA1 K EY2", "L AA0 M EY1"]
+fn accented_phones(row: u32) -> str { ACCENTED_PHONES_NAMES[row.to_u64()] }
+
+const DAY_NAME_NAMES: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+fn day_name(row: u32) -> str { DAY_NAME_NAMES[row.to_u64()] }
+
+fn roman_numbers() -> Names {
+    let n = Names.new()
+    // "V" and "X" are not in the list: alone they are letters.
+    let written: [str; 22] = ["II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX",
+                              "XX", "XXI", "XXII", "XXIII", "XXIV", "XXV"]
+    let values: [u32; 22] = [2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+    for i in 0..22u64 { n.add(written[i], values[i]) }
+    move n
+}
+
+// ---- one task's scratch space ----
+
+/// A stretch of a text or of a list: from `from` up to `to`.
+@derive(Copy) struct Run { from: u64, to: u64 }
+
+fn Run.len(r: Run) -> u64 { r.to - r.from }
+
+/// A word to say or a punctuation mark. A word has its spelling in lower case (`text`, in `Work.letters`),
+/// the way it was written (`raw`, in `Work.raws`) and perhaps the phones the writer gave (`phones`, in
+/// `Work.given`).
+@derive(Copy) pub struct Token {
+    /// The mark, or 0 for a word.
+    mark: u32
+    /// Continues the word before (hyphenated compound, parts of one token).
+    attach: bool
+    /// Read letter by letter.
+    spell: bool
+    /// Its pronunciation is in `phones`.
+    given: bool
+    text: Run
+    raw: Run
+    phones: Run
+}
+
+/// A pronunciation written in the text, "{HH AH0 L OW1}", and the word it stands after, if any.
+struct Inline { written: Vec<u8>, phones: Vec<u8> }
+
+pub struct Work {
+    /// The text as it stands, and the one the rule at hand is writing.
+    text: Vec<u32>
+    out: Vec<u32>
+    /// The match the rule at hand is at, and one for the small patterns it tries around that.
+    m: Matcher
+    inner: Matcher
+    /// The text with the angle brackets that enclose something replaced by a mark.
+    plain: Vec<u32>
+    spare: Vec<u32>
+    inline: Vec<Inline>
+    /// Dates in this text put the day first; the text has a full date.
+    day_first: bool
+    dated: bool
+    tokens: Vec<Token>
+    letters: Vec<u8>
+    raws: Vec<u32>
+    given: Vec<u8>
+    /// Where the last word ends in each of the three.
+    letters_end: u64
+    raws_end: u64
+    given_end: u64
+    /// Which characters `text` has: a bit for each below 128, and whether any is above. Most rules begin
+    /// with a character the text at hand lacks, and are passed over without a look at the text. `seen` is
+    /// false once `text` has changed.
+    seen: bool
+    seen_low: u64
+    seen_high: u64
+    seen_other: bool
+}
+
+pub fn Work.new() -> Work {
+    Work {
+        text: [], out: [], m: Matcher.new(), inner: Matcher.new(), plain: [], spare: [], inline: [], day_first: false, dated: false,
+        tokens: [], letters: [], raws: [], given: [], letters_end: 0, raws_end: 0, given_end: 0,
+        seen: false, seen_low: 0, seen_high: 0, seen_other: false,
+    }
+}
+
+/// Notes which characters the text has, if it changed since they were last noted.
+fn Work.look(mut w: Work) {
+    if w.seen { return }
+    let low: u64 = 0
+    let high: u64 = 0
+    let other = false
+    for c in w.text {
+        if c < 64 { low = low | 1u64 << c.to_u64() } else if c < 128 { high = high | 1u64 << (c - 64).to_u64() } else { other = true }
+    }
+    w.seen_low = low
+    w.seen_high = high
+    w.seen_other = other
+    w.seen = true
+}
+
+/// Whether the text has the ASCII character `c`.
+fn Work.has(mut w: Work, c: u32) -> bool {
+    w.look()
+    if c < 64 { w.seen_low >> c.to_u64() & 1 != 0 } else { w.seen_high >> (c - 64).to_u64() & 1 != 0 }
+}
+
+/// Whether the text has an ASCII digit, or a character past ASCII, which could be a digit of another script.
+fn Work.may_have_digit(mut w: Work) -> bool {
+    w.look()
+    w.seen_low & 0x03FF000000000000 != 0 || w.seen_other
+}
+
+/// Whether a match of `re` could begin anywhere in the text.
+fn Work.may_hold(mut w: Work, re: Regex) -> bool {
+    w.look()
+    re.can_start(w.seen_low, w.seen_high, w.seen_other)
+}
+
+/// What a rule wrote in `out` becomes the text.
+fn Work.written(mut w: Work) {
+    std.mem.swap(mut w.text, mut w.out)
+    w.seen = false
+}
+
+/// The text of group `g` of the match at hand.
+@inline fn Work.group(w: Work, g: u64) -> [u32] { w.text[w.m.start(g)..w.m.end(g)] }
+/// Writes group `g`, or nothing if it took no part.
+fn Work.keep(mut w: Work, g: u64) {
+    if !w.m.has(g) { return }
+    for i in w.m.start(g)..w.m.end(g) { w.out.push(w.text[i]) }
+}
+/// Leaves the match as it was written.
+fn Work.same(mut w: Work) { w.keep(0) }
+@inline fn Work.say(mut w: Work, words: str) { say(mut w.out, words) }
+/// Writes letters to be named.
+fn Work.spelled(mut w: Work, letters: [u32]) {
+    w.out.push(SPELL)
+    copy(mut w.out, letters)
+    w.out.push(END)
+}
+
+/// `re.sub` with a function: every match of `re` in the text becomes what `change` writes.
+fn sub(d: Data, re: Regex, mut w: Work, change: fn(Data, mut Work)) {
+    if !w.may_hold(re) { return }
+    let walk = Walk.new()
+    if !re.next(d.chars, w.text, mut walk, mut w.m) { return }
+    w.out.clear()
+    while true {
+        walk.keep(w.text, w.m, mut w.out)
+        change(d, mut w)
+        if !re.next(d.chars, w.text, mut walk, mut w.m) { break }
+    }
+    walk.rest(w.text, mut w.out)
+    w.written()
+}
+
+/// `re.sub` with a template: `words`, in which "\1" stands for the first group.
+fn put(d: Data, re: Regex, mut w: Work, words: str) {
+    if !w.may_hold(re) { return }
+    let walk = Walk.new()
+    if !re.next(d.chars, w.text, mut walk, mut w.m) { return }
+    let template = chars_of(words)
+    w.out.clear()
+    while true {
+        walk.keep(w.text, w.m, mut w.out)
+        let i: u64 = 0
+        while i < template.len() {
+            if template[i] == '\\' {
+                w.keep((template[i + 1] - '0').to_u64())
+                i += 2
+            } else {
+                w.out.push(template[i])
+                i += 1
+            }
+        }
+        if !re.next(d.chars, w.text, mut walk, mut w.m) { break }
+    }
+    walk.rest(w.text, mut w.out)
+    w.written()
+}
+
+/// `str.replace` for one character.
+fn replace_char(mut w: Work, old: u32, words: str) {
+    let any = false
+    for c in w.text { if c == old { any = true } }
+    if !any { return }
+    w.out.clear()
+    for i in 0..w.text.len() {
+        if w.text[i] == old { say(mut w.out, words) } else { w.out.push(w.text[i]) }
+    }
+    w.written()
+}
+
+fn has_char(text: [u32], c: u32) -> bool {
+    for x in text { if x == c { return true } }
+    false
+}
+
+fn has_digit(k: Chars, text: [u32]) -> bool {
+    for c in text { if k.is_decimal(c) { return true } }
+    false
+}
+
+// ---- what stands around a match ----
+
+/// The place after the blanks at `at`.
+fn past_blanks(k: Chars, text: [u32], at: u64) -> u64 {
+    let i = at
+    while i < text.len() && k.is_space(text[i]) { i += 1 }
+    i
+}
+
+/// The letters at `at`: where they end.
+fn past_letters(text: [u32], at: u64) -> u64 {
+    let i = at
+    while i < text.len() && ascii_letter(text[i]) { i += 1 }
+    i
+}
+
+/// The word after `at`, with any blanks between; an empty run when something else stands there.
+fn word_after(k: Chars, text: [u32], at: u64) -> Run {
+    let from = past_blanks(k, text, at)
+    Run { from, to: past_letters(text, from) }
+}
+
+/// True when the text after `at` is over or starts a new sentence: a capital, and a word sentences start with.
+fn opens_sentence(d: Data, text: [u32], at: u64) -> bool {
+    let from = past_blanks(d.chars, text, at)
+    if from == text.len() { return true }
+    if !ascii_upper(text[from]) { return false }
+    let to = from
+    while to < text.len() && (ascii_letter(text[to]) || text[to] == '\'') { to += 1 }
+    d.rules.sentence_starters.has_chars(d.chars, text[from..to], true)
+}
+
+/// The words just before `position` in the same clause, in lower case: the last `count` of them.
+fn words_before(k: Chars, text: [u32], position: u64, count: u64) -> Vec<Vec<u8>> {
+    let low = if position > 80 { position - 80 } else { 0 }
+    let start = low
+    for i in low..position {
+        let c = text[i]
+        if c == '(' || c == ')' || c == '"' {
+            start = i + 1
+        } else if (c == '.' || c == '!' || c == '?' || c == ';' || c == ELLIPSIS) && i + 1 < position && k.is_space(text[i + 1]) {
+            start = i + 2
+        }
+    }
+    let all: Vec<Vec<u8>> = []
+    let i = start
+    while i < position {
+        if !ascii_letter(text[i]) {
+            i += 1
+            continue
+        }
+        let to = i
+        while to < position && ascii_letter(text[to]) { to += 1 }
+        all.push([ascii_low(text[j]).to_u8() for j in i..to])
+        i = to
+    }
+    if all.len() <= count { return all }
+    [all[j].clone() for j in all.len() - count..all.len()]
+}
+
+fn any_in(words: [Vec<u8>], set: Names) -> bool {
+    for word in words { if set.has(word) { return true } }
+    false
+}
+
+// What the words before a number say it is.
+const SAYS_NOTHING: u8 = 0
+const SAYS_PHONE: u8 = 1
+const SAYS_PIN: u8 = 2
+/// A number, an ID, a reference.
+const SAYS_STRONG: u8 = 3
+/// An order, a ticket.
+const SAYS_WEAK: u8 = 4
+const SAYS_ENTER: u8 = 5
+
+fn identifier(d: Data, text: [u32], position: u64) -> u8 {
+    let r = d.rules
+    let words = words_before(d.chars, text, position, 4)
+    let n = words.len()
+    if n == 0 { return SAYS_NOTHING }
+    if r.phone_words.has(words[n - 1]) { return SAYS_PHONE }
+    if r.phone_links.has(words[n - 1]) {
+        // One of the two words before the link.
+        let from = if n >= 3 { n - 3 } else { 0 }
+        for i in from..n - 1 { if r.phone_words.has(words[i]) { return SAYS_PHONE } }
+    }
+    let index = n - 1
+    while index > 0 && r.link_words.has(words[index]) { index -= 1 }
+    if r.phone_words.has(words[index]) { return SAYS_PHONE }
+    if r.pin_words.has(words[index]) { return SAYS_PIN }
+    if r.strong_words.has(words[index]) { return SAYS_STRONG }
+    if r.weak_words.has(words[index]) { return SAYS_WEAK }
+    if is(words[n - 1], "enter") { SAYS_ENTER } else { SAYS_NOTHING }
+}
+
+/// True when a plural noun follows a number: it is then an amount, not a reference.
+fn counted(d: Data, text: [u32], end: u64) -> bool {
+    let after = word_after(d.chars, text, end)
+    if after.len() == 0 { return false }
+    let word: Vec<u8> = [ascii_low(text[i]).to_u8() for i in after.from..after.to]
+    for plural in ["people", "men", "women", "children", "feet", "miles"] { if is(word, plural) { return true } }
+    word.len() > 3 && ends(word, "s") && !ends(word, "ss") && !d.rules.not_counted.has(word) && d.is_word(word[..word.len() - 1])
+}
+
+/// "1,5" before a unit is one number: a comma with one or two digits after it does not part thousands.
+/// "1,250" is left as it is. Writes the number.
+fn decimal_comma(k: Chars, text: [u32], mut out: Vec<u32>) {
+    let comma: u64 = MISS
+    let plain = true
+    for i in 0..text.len() {
+        if text[i] == ',' && comma == MISS && i > 0 { comma = i } else if !k.is_decimal(text[i]) { plain = false }
+    }
+    let turned = plain && comma != MISS && text.len() - comma - 1 >= 1 && text.len() - comma - 1 <= 2
+    for c in text { out.push(if turned && c == ',' { '.' } else { c }) }
+}

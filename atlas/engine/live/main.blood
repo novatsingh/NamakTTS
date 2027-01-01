@@ -1,0 +1,85 @@
+/// `live`: speaks on one processor thread, without the graphics chip, a text at a time as they come in.
+///
+/// Reads a text's length in bytes as 4 bytes, low byte first, and then the text. Answers with pieces of sound as soon
+/// as each is ready, each a length in bytes and then 16-bit samples at 24 kHz, and ends with a length of 0.
+namespace live
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, voca.Blas, voca.Dsp, voca.Matrix } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: live MODEL_FOLDER FRONT.bin [VOICE]")
+            return 2
+        }
+        try {
+            run(args)?
+            0
+        } catch { std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("live: $path: $kind")
+            1
+        } }
+    }
+}
+
+fn floats(b: [u8]) -> Vec<f32> { [std.f32.from_bits(std.bytes.load_u32_le(b, i * 4)) for i in 0..b.len() / 4] }
+
+/// Reads until `into` holds `n` bytes. False when the input ends first.
+fn fill(mut into: std.bytes.Bytes, n: u64) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    while into.len() < n { if std.sys.Stdio.read_in_max(mut into, n - into.len())? == 0 { return false } }
+    true
+}
+
+fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio, voca.Blas, voca.Dsp, voca.Matrix } fails { std.sys.IoError } {
+    let _ = voca.Blas.set_threading(1)
+    let m = voca.Model.open(args[0])?
+    let d = front.Data.load(std.sys.Fs.read(args[1])?)
+    let voice = if args.len() > 2 { std.num.parse_u64(args[2]) ?? 0 } else { 0 }
+    let v = voca.Voice.new(m, false)
+    // Small pieces, so that whoever plays them reads in step. A Mac makes the rest so fast that one piece is quicker.
+    let stride: u64 = if voca.Matrix.narrow() == 0 { voca.STRIDE } else { 1 << 40 }
+    // One buffer for every piece sent, so that nothing that size is asked for and given back for each.
+    let out: Vec<u8> = []
+    while true {
+        let head = std.bytes.Bytes.new()
+        if !fill(mut head, 4)? { return }
+        let text = std.bytes.Bytes.new()
+        if !fill(mut text, std.bytes.load_u32_le(head, 0).to_u64())? { return }
+        // Nothing is remembered from one text to the next.
+        let s = front.Scratch.new()
+        let said = front.speak(d, text, mut s)
+        for i in 0..said.sentences.len() {
+            let l = voca.Line.new([x.to_u32() for x in said.sentences[i].ids], [x.to_u32() for x in said.sentences[i].stress])
+            // The first sentence's opening goes out as soon as it can be made, and the rest `stride` frames at a time.
+            v.start(m, l, voice, i == 0)
+            let (sent, frames): (u64, u64) = (0, if i == 0 { voca.PIECE } else { stride })
+            while sent < v.total * voca.HOP {
+                let ready = v.more(m, l, voice, frames)
+                send(v.sound.wave[voca.FRONT + sent..voca.FRONT + ready], mut out)?
+                sent = ready
+                frames += stride
+            }
+        }
+        std.sys.Stdio.write_out([0u8; 4])?
+    }
+}
+
+/// Samples as 16-bit numbers, low byte first. A plain loop over two slices of known length, which the compiler
+/// turns into vector code. The general `clamp` calls a comparison three times a sample, which took a twentieth
+/// of the whole time.
+@overflow(wrap)
+fn pack(sound: [f32], mut to: [u8]) {
+    assert to.len() == 2 * sound.len()
+    for i in 0..sound.len() {
+        let x = (sound[i].max(-1.0).min(1.0) * 32767.0).to_i32().to_u32()
+        to[2 * i] = (x & 255).to_u8()
+        to[2 * i + 1] = (x >> 8 & 255).to_u8()
+    }
+}
+
+fn send(sound: [f32], mut b: Vec<u8>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n = 4 + sound.len() * 2
+    if b.len() < n { b = Vec.filled<u8>(n, 0) }
+    std.bytes.store_u32_le_slice(mut b, 0, (sound.len() * 2).to_u32())
+    pack(sound, mut b[4..n])
+    std.sys.Stdio.write_out(b[0..n])?
+}

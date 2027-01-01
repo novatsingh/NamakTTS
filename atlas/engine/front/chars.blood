@@ -1,0 +1,242 @@
+/// What Python says about each character: its kind, its lower-case form and how it is normalised. The
+/// reference decides with `str`, `re` and `unicodedata`, so these tables are copied out of that Python by
+/// `pack.py`, and every character is judged the same way here.
+namespace front
+
+const ALPHA: u8 = 1
+const ALNUM: u8 = 2
+const DECIMAL: u8 = 4
+const DIGIT: u8 = 8
+const UPPER: u8 = 16
+const LOWER: u8 = 32
+const SPACE: u8 = 64
+const COMBINING: u8 = 128
+
+/// The sections of the packed file, in the order `pack.py` writes them.
+const SECTION_PAGES: u64 = 0
+const SECTION_FLAGS: u64 = 1
+const SECTION_LOWER: u64 = 2
+const SECTION_SAME: u64 = 3
+const SECTION_ZEROS: u64 = 4
+const SECTION_ORDER: u64 = 5
+const SECTION_APART: u64 = 6
+const SECTION_APART_POOL: u64 = 7
+const SECTION_PAIRS: u64 = 8
+const SECTION_LEXICON_SLOTS: u64 = 9
+const SECTION_LEXICON: u64 = 10
+const SECTION_ALIGN: u64 = 11
+const SECTION_G2P: u64 = 12
+const SECTION_G2P_WEIGHTS: u64 = 13
+const SECTION_HOMOGRAPHS: u64 = 14
+const SECTION_ABBREVIATIONS: u64 = 15
+const SECTION_CHAT: u64 = 16
+const SECTION_ENDINGS: u64 = 17
+const SECTION_EXCEPTIONS: u64 = 18
+const SECTION_FUNCTION_WORDS: u64 = 19
+const SECTION_HOMOGRAPH_RULES: u64 = 20
+const SECTION_LETTERS: u64 = 21
+const SECTION_PHRASES: u64 = 22
+const SECTION_UNITS: u64 = 23
+const SECTIONS: u64 = 24
+
+/// Section `index` of the packed file.
+fn section(raw: [u8], index: u64) -> [u8] {
+    let at = std.bytes.load_u32_le(raw, 12 + index * 8).to_u64()
+    let size = std.bytes.load_u32_le(raw, 16 + index * 8).to_u64()
+    raw[at..at + size]
+}
+
+fn u32s(b: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(b, i * 4) for i in 0..b.len() / 4] }
+
+pub struct Chars {
+    /// For each 256 characters, which row of `flags` describes them.
+    priv pages: Vec<u16>
+    priv flags: Vec<u8>
+    /// Pairs: a character and its lower-case form, where they differ.
+    priv lowers: Vec<u32>
+    /// Pairs: a letter and the least of the letters `re` holds equal to it when it ignores case.
+    priv same: Vec<u32>
+    /// The zero of every set of decimal digits.
+    priv zeros: Vec<u32>
+    /// Pairs: a combining mark and its class, which decides the order of marks on one letter.
+    priv order: Vec<u32>
+    /// Triples: a character, then where in `pool` its parts are and how many.
+    priv apart: Vec<u32>
+    priv pool: Vec<u32>
+    /// Triples: two characters and the one they join into.
+    priv pairs: Vec<u32>
+}
+
+fn Chars.load(raw: [u8]) -> Chars {
+    let p = section(raw, SECTION_PAGES)
+    Chars {
+        pages: [std.bytes.load_u16_le(p, i * 2) for i in 0..p.len() / 2],
+        flags: section(raw, SECTION_FLAGS).to_vec(),
+        lowers: u32s(section(raw, SECTION_LOWER)), same: u32s(section(raw, SECTION_SAME)),
+        zeros: u32s(section(raw, SECTION_ZEROS)), order: u32s(section(raw, SECTION_ORDER)),
+        apart: u32s(section(raw, SECTION_APART)), pool: u32s(section(raw, SECTION_APART_POOL)),
+        pairs: u32s(section(raw, SECTION_PAIRS)),
+    }
+}
+
+@inline
+fn Chars.kind(k: Chars, c: u32) -> u8 {
+    if c >= 0x110000 { return 0 }
+    k.flags[k.pages[(c >> 8).to_u64()].to_u64() * 256 + (c & 255).to_u64()]
+}
+
+@inline fn ascii_letter(c: u32) -> bool { (c | 32) >= 97 && (c | 32) <= 122 }
+@inline fn ascii_digit(c: u32) -> bool { c >= 48 && c <= 57 }
+@inline fn ascii_upper(c: u32) -> bool { c >= 65 && c <= 90 }
+@inline fn ascii_lower(c: u32) -> bool { c >= 97 && c <= 122 }
+@inline fn ascii_alnum(c: u32) -> bool { ascii_letter(c) || ascii_digit(c) }
+/// Lower case of an ASCII letter; other characters as they are.
+@inline fn ascii_low(c: u32) -> u32 { if ascii_upper(c) { c + 32 } else { c } }
+@inline fn ascii_up(c: u32) -> u32 { if ascii_lower(c) { c - 32 } else { c } }
+
+/// `str.isalpha`.
+@inline fn Chars.is_alpha(k: Chars, c: u32) -> bool { if c < 128 { ascii_letter(c) } else { k.kind(c) & ALPHA != 0 } }
+/// `str.isalnum`.
+@inline fn Chars.is_alnum(k: Chars, c: u32) -> bool { if c < 128 { ascii_alnum(c) } else { k.kind(c) & ALNUM != 0 } }
+/// `\d` in a pattern, and `str.isdecimal`.
+@inline fn Chars.is_decimal(k: Chars, c: u32) -> bool { if c < 128 { ascii_digit(c) } else { k.kind(c) & DECIMAL != 0 } }
+/// `str.isdigit`, which also takes digits written small or in a circle.
+@inline fn Chars.is_digit(k: Chars, c: u32) -> bool { if c < 128 { ascii_digit(c) } else { k.kind(c) & DIGIT != 0 } }
+@inline fn Chars.is_upper(k: Chars, c: u32) -> bool { if c < 128 { ascii_upper(c) } else { k.kind(c) & UPPER != 0 } }
+@inline fn Chars.is_lower(k: Chars, c: u32) -> bool { if c < 128 { ascii_lower(c) } else { k.kind(c) & LOWER != 0 } }
+/// `\s` in a pattern, and `str.isspace`.
+@inline fn Chars.is_space(k: Chars, c: u32) -> bool {
+    if c < 128 { c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) } else { k.kind(c) & SPACE != 0 }
+}
+/// `\w` in a pattern.
+@inline fn Chars.is_word(k: Chars, c: u32) -> bool { if c < 128 { ascii_alnum(c) || c == 95 } else { k.kind(c) & ALNUM != 0 } }
+@inline fn Chars.is_combining(k: Chars, c: u32) -> bool { c >= 128 && k.kind(c) & COMBINING != 0 }
+
+/// The value in `table`, whose rows are `width` numbers sorted by their first, for the row that starts with
+/// `key`; `.None` when there is none.
+fn row_of(table: [u32], width: u64, key: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = table.len() / width
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if table[mid * width] < key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < table.len() / width && table[lo * width] == key { .Some(lo * width) } else { .None }
+}
+
+/// The lower-case form `re` compares with when it ignores case.
+fn Chars.lower(k: Chars, c: u32) -> u32 {
+    if c < 128 { return ascii_low(c) }
+    if row_of(k.lowers, 2, c) is .Some(at) { k.lowers[at + 1] } else { c }
+}
+
+/// One character for all those `re` holds equal when it ignores case: "k" for "K", "s" for the long s.
+fn Chars.fold(k: Chars, c: u32) -> u32 {
+    let low = k.lower(c)
+    if row_of(k.same, 2, low) is .Some(at) { k.same[at + 1] } else { low }
+}
+
+/// What a decimal digit counts, in any script.
+fn Chars.digit_value(k: Chars, c: u32) -> u64 {
+    if c < 128 { return (c - 48).to_u64() }
+    let lo: u64 = 0
+    let hi = k.zeros.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if k.zeros[mid] <= c { lo = mid + 1 } else { hi = mid }
+    }
+    (c - k.zeros[lo - 1]).to_u64()
+}
+
+fn Chars.mark_class(k: Chars, c: u32) -> u32 {
+    if !k.is_combining(c) { return 0 }
+    if row_of(k.order, 2, c) is .Some(at) { k.order[at + 1] } else { 0 }
+}
+
+/// Adds `c` taken apart as far as it goes (NFKD of one character).
+fn Chars.take_apart(k: Chars, c: u32, mut out: Vec<u32>) {
+    if c < 160 {
+        out.push(c)
+    } else if c >= 0xAC00 && c <= 0xD7A3 {
+        // A Korean syllable is worked out from its number: a first sound, a vowel, perhaps a last sound.
+        let s = c - 0xAC00
+        out.push(0x1100 + s / 588)
+        out.push(0x1161 + s % 588 / 28)
+        if s % 28 != 0 { out.push(0x11A7 + s % 28) }
+    } else if row_of(k.apart, 3, c) is .Some(at) {
+        let from = k.apart[at + 1].to_u64()
+        for i in 0..k.apart[at + 2].to_u64() { out.push(k.pool[from + i]) }
+    } else {
+        out.push(c)
+    }
+}
+
+/// The character `first` and `second` join into, if any.
+fn Chars.joined(k: Chars, first: u32, second: u32) -> Option<u32> {
+    if first >= 0x1100 && first < 0x1113 && second >= 0x1161 && second < 0x1176 {
+        return .Some(0xAC00 + ((first - 0x1100) * 21 + (second - 0x1161)) * 28)
+    }
+    if first >= 0xAC00 && first <= 0xD7A3 && (first - 0xAC00) % 28 == 0 && second > 0x11A7 && second < 0x11C3 {
+        return .Some(first + (second - 0x11A7))
+    }
+    let lo: u64 = 0
+    let hi = k.pairs.len() / 3
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let a = k.pairs[mid * 3]
+        let b = k.pairs[mid * 3 + 1]
+        if a < first || (a == first && b < second) { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < k.pairs.len() / 3 && k.pairs[lo * 3] == first && k.pairs[lo * 3 + 1] == second { .Some(k.pairs[lo * 3 + 2]) } else { .None }
+}
+
+/// A character that NFKC leaves alone whatever stands next to it, among others like it: the ASCII ones,
+/// the letters with accents of western and central Europe, and the curly quotation marks and dashes. A
+/// text of these alone, which most are, is already in its plainest form.
+@inline
+fn settled(c: u32) -> bool {
+    if c < 160 { return true }
+    if c >= 0xC0 && c <= 0x17E { return c != 0x132 && c != 0x133 && c != 0x13F && c != 0x140 && c != 0x149 }
+    c >= 0x2010 && c <= 0x201F && c != 0x2011 && c != 0x2017
+}
+
+/// `unicodedata.normalize("NFKC", text)`: every character in its plainest form ("ﬁ" becomes "fi", a full-width
+/// "Ａ" becomes "A"), with letters and their accents joined again. `out` is cleared first.
+fn Chars.nfkc(k: Chars, text: [u32], mut out: Vec<u32>) {
+    out.clear()
+    let plain = true
+    for c in text { if !settled(c) { plain = false } }
+    if plain {
+        for c in text { out.push(c) }
+        return
+    }
+    for c in text { k.take_apart(c, mut out) }
+    // Marks on one letter go in the order of their classes; marks of one class keep their order.
+    for i in 1..out.len() {
+        let class = k.mark_class(out[i])
+        if class == 0 { continue }
+        let at = i
+        while at > 0 && k.mark_class(out[at - 1]) > class {
+            out.swap(at, at - 1)
+            at -= 1
+        }
+    }
+    if out.len() == 0 { return }
+    // Join each letter with the marks that follow it, unless a mark of the same class stands between.
+    let start: u64 = 0
+    let last = if k.mark_class(out[0]) != 0 { 256u32 } else { 0u32 }
+    let fill: u64 = 1
+    for i in 1..out.len() {
+        let c = out[i]
+        let class = k.mark_class(c)
+        if (last < class || last == 0) && k.joined(out[start], c) is .Some(both) {
+            out[start] = both
+            continue
+        }
+        if class == 0 { start = fill }
+        last = class
+        out[fill] = c
+        fill += 1
+    }
+    out.truncate(fill)
+}

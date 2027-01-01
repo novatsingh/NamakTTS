@@ -1,0 +1,209 @@
+/// Eight 16-bit numbers at a time, for buffers that are "turned": one line for each channel, holding that
+/// channel's number for every row. A row is a token or a frame. Lines are `line` apart.
+namespace voca
+
+@inline(always) fn lanes16(xs: [f16], at: u64) -> simd<f16, 8> { std.simd.f16x8.load_slice(xs, at) }
+@inline(always) fn all16(x: f16) -> simd<f16, 8> { std.simd.f16x8.splat(x) }
+@inline(always) fn mla16(a: simd<f16, 8>, b: simd<f16, 8>, c: simd<f16, 8>) -> simd<f16, 8> { std.simd.f16x8.fma(a, b, c) }
+@inline(always) fn store16x8(x: simd<f16, 8>, mut to: [f16], at: u64) { std.simd.f16x8.store_slice(x, mut to, at) }
+/// Four 16-bit numbers at `at`, widened. Written out so that it is always inlined and becomes one instruction.
+@inline(always)
+fn wide(xs: [f16], at: u64) -> simd<f32, 4> {
+    let x = std.simd.f16x4.to_array(std.simd.f16x4.load_slice(xs, at))
+    std.simd.f32x4.from_array([x[0].to_f32(), x[1].to_f32(), x[2].to_f32(), x[3].to_f32()])
+}
+
+/// Stores four numbers rounded to 16 bits.
+@inline(always)
+fn store16(v: simd<f32, 4>, mut to: [f16], at: u64) {
+    let x = std.simd.f32x4.to_array(v)
+    std.simd.f16x4.store_slice(std.simd.f16x4.from_array([x[0].to_f16(), x[1].to_f16(), x[2].to_f16(), x[3].to_f16()]), mut to, at)
+}
+
+fn zeros16(n: u64) -> Vec<f16> { Vec.filled<f16>(n, 0.0) }
+
+/// The exact GELU to about 1 part in 1000 of the largest inputs, which is as fine as 16 bits get there. The share
+/// of the normal distribution beyond `|x|` is a polynomial fitted up to 4, where it is all but zero.
+@inline(always)
+fn gelu16(x: simd<f16, 8>) -> simd<f16, 8> {
+    let t = mla16(std.simd.f16x8.min(std.simd.f16x8.max(x, -x), all16(4.0)), all16(0.5), all16(-1.0))
+    let p = mla16(all16(0.0024731785524636507), t, all16(-0.04463977739214897))
+    let p = mla16(p, t, all16(0.06868323683738708))
+    let p = mla16(p, t, all16(0.052716486155986786))
+    let p = mla16(p, t, all16(-0.21218977868556976))
+    let p = mla16(p, t, all16(0.218619242310524))
+    let p = mla16(p, t, all16(-0.10842723399400711))
+    let p = mla16(p, t, all16(0.022700583562254906))
+    let beyond = x * p
+    std.simd.f16x8.select(x > all16(0.0), x - beyond, beyond)
+}
+
+fn gelu16_all(mut xs: [f16]) {
+    for i in 0..xs.len() / 8 { store16x8(gelu16(lanes16(xs, i * 8)), mut xs, i * 8) }
+}
+
+/// Adds four lines to the first line of `room`, and their squares to its second line.
+fn tally(a: [f32], b: [f32], c: [f32], d: [f32], line: u64, mut room: [f32]) {
+    let n = a.len()
+    assert b.len() == n && c.len() == n && d.len() == n && n <= line && room.len() >= line + n
+    for i in 0..n {
+        room[i] += (a[i] + b[i]) + (c[i] + d[i])
+        room[line + i] += (a[i] * a[i] + b[i] * b[i]) + (c[i] * c[i] + d[i] * d[i])
+    }
+}
+
+/// For each of `n` rows of `c` lines of `xs`, what layer norm takes off and then multiplies by: a line of means
+/// in `room`, then a line of scales. `c` is a multiple of four.
+fn gauge(xs: [f32], line: u64, c: u64, n: u64, mut room: [f32]) {
+    assert c % 4 == 0 && n <= line && room.len() >= line + n
+    for i in 0..n {
+        room[i] = 0.0
+        room[line + i] = 0.0
+    }
+    for ch in 0..c / 4 {
+        let at = ch * 4 * line
+        tally(xs[at..at + n], xs[at + line..at + line + n], xs[at + 2 * line..at + 2 * line + n], xs[at + 3 * line..at + 3 * line + n], line, mut room)
+    }
+    let share = 1.0 / c.to_f32()
+    for i in 0..n {
+        let m = room[i] * share
+        room[i] = m
+        // The mean of the squares less the square of the mean is the variance.
+        room[line + i] = 1.0 / (room[line + i] * share - m * m + 1e-5).sqrt()
+    }
+}
+
+/// One line's layer norm, given the rows' means and scales, rounded to 16 bits.
+fn settled16(x: [f32], mean: [f32], scale: [f32], w: f32, b: f32, mut out: [f16]) {
+    let n = x.len()
+    assert mean.len() == n && scale.len() == n && out.len() == n
+    for i in 0..n { out[i] = ((x[i] - mean[i]) * scale[i] * w + b).to_f16() }
+}
+
+/// Layer norm of `n` rows of the lines `xs`, rounded to 16 bits. `room` is two lines to work in.
+fn norm16(xs: [f32], line: u64, n: u64, by: Linear, mut room: [f32], mut out: [f16], out_line: u64) {
+    gauge(xs, line, by.n, n, mut room)
+    for ch in 0..by.n { settled16(xs[ch * line..ch * line + n], room[0..n], room[line..line + n], by.w[ch], by.b[ch], mut out[ch * out_line..ch * out_line + n]) }
+}
+
+/// The same in 32 bits, for the few places where the sums' rounding is heard: the pitch comes out of these, and
+/// a pulse train drifts with any change to it. So these keep the order they were checked against the original in.
+fn norm(xs: [f32], line: u64, n: u64, by: Linear, mut room: [f32], mut out: [f32]) {
+    let c = by.n
+    let groups = (n + 3) / 4
+    measure(xs, line, c, n, mut room)
+    let mean = room[0..line]
+    let scale = room[line..2 * line]
+    for ch in 0..c {
+        let x = xs[ch * line..ch * line + groups * 4]
+        let w = all(by.w[ch])
+        let b = all(by.b[ch])
+        for g in 0..groups { mla((lanes(x, g * 4) - lanes(mean, g * 4)) * lanes(scale, g * 4), w, b).store_slice(mut out, ch * line + g * 4) }
+    }
+}
+
+/// For each of `n` rows of `c` lines of `xs`, what layer norm takes off and then multiplies by: a line of means
+/// in `room`, then a line of scales.
+fn measure(xs: [f32], line: u64, c: u64, n: u64, mut room: [f32]) {
+    let groups = (n + 3) / 4
+    for g in 0..groups {
+        all(0.0).store_slice(mut room, g * 4)
+        all(0.0).store_slice(mut room, line + g * 4)
+    }
+    for ch in 0..c {
+        let x = xs[ch * line..ch * line + groups * 4]
+        for g in 0..groups {
+            let v = lanes(x, g * 4)
+            (lanes(room, g * 4) + v).store_slice(mut room, g * 4)
+            mla(v, v, lanes(room, line + g * 4)).store_slice(mut room, line + g * 4)
+        }
+    }
+    let share = all(1.0 / c.to_f32())
+    for g in 0..groups {
+        let m = lanes(room, g * 4) * share
+        // The mean of the squares less the square of the mean is the variance.
+        let variance = mla(-m, m, lanes(room, line + g * 4) * share) + all(1e-5)
+        m.store_slice(mut room, g * 4)
+        (all(1.0) / std.simd.f32x4.sqrt(variance)).store_slice(mut room, line + g * 4)
+    }
+}
+
+
+/// A score that takes a position out of the attention.
+const NEVER16: f16 = -60000.0
+
+/// `e^x` for `x` up to 0, right to about 1 part in 1000. Below -9.7, where the result would be too small for a
+/// normal 16-bit number, it is 0.
+@inline(always) @overflow(wrap)
+fn exp16(x: simd<f16, 8>) -> simd<f16, 8> {
+    let v = std.simd.f16x8.max(x, all16(-9.7))
+    // Adding this constant rounds to a whole number and leaves it in the low bits.
+    let t = mla16(v, all16(1.442695), all16(1536.0))
+    let n = t - all16(1536.0)
+    // Takes off that many times ln 2, in two parts to keep the precision.
+    let r = mla16(n, all16(-0.005647181), mla16(n, all16(-0.6875), v))
+    let p = mla16(all16(0.041666667), r, all16(0.16666667))
+    let p = mla16(p, r, all16(0.5))
+    let p = mla16(p, r, all16(1.0))
+    let p = mla16(p, r, all16(1.0))
+    // The bits of 1536 + n are 26112 + n, and those of the power of two wanted are n + 15 in the top six.
+    let raw: [u8; 16] = [0; 16]
+    t.store(mut raw, 0)
+    let bits = (std.simd.i16x8.load(raw, 0) - std.simd.i16x8.splat(26097)) << std.simd.i16x8.splat(10)
+    bits.store(mut raw, 0)
+    std.simd.f16x8.select(x < all16(-9.7), all16(0.0), p * std.simd.f16x8.load(raw, 0))
+}
+
+/// Turns the scores of `BLOCK` rows, a line of them for each of `seen` positions, into shares that add up to 1
+/// for each row. Row `i` has no share of a position more than `reach` from `first + i`, where position 0 is the
+/// first line.
+fn softmax16(mut scores: [f16], seen: u64, first: f16, reach: f16) {
+    let far = all16(reach)
+    let steps = std.simd.f16x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) + all16(first)
+    let rows = [steps, steps + all16(8.0), steps + all16(16.0), steps + all16(24.0)]
+    let peak = [all16(NEVER16); 4]
+    for j in 0..seen {
+        let at = all16(j.to_f32().to_f16())
+        for v in 0..4 {
+            let away = at - rows[v]
+            let s = std.simd.f16x8.select(std.simd.f16x8.max(away, -away) > far, all16(NEVER16), lanes16(scores, j * BLOCK + v * 8))
+            peak[v] = std.simd.f16x8.max(peak[v], s)
+            store16x8(s, mut scores, j * BLOCK + v * 8)
+        }
+    }
+    let total = [all16(0.0); 4]
+    for j in 0..seen {
+        for v in 0..4 {
+            let e = exp16(lanes16(scores, j * BLOCK + v * 8) - peak[v])
+            total[v] = total[v] + e
+            store16x8(e, mut scores, j * BLOCK + v * 8)
+        }
+    }
+    for v in 0..4 { total[v] = all16(1.0) / total[v] }
+    for j in 0..seen { for v in 0..4 { store16x8(lanes16(scores, j * BLOCK + v * 8) * total[v], mut scores, j * BLOCK + v * 8) } }
+}
+
+/// `to += from`.
+fn add16(from: [f16], mut to: [f32]) {
+    assert to.len() >= from.len()
+    for i in 0..from.len() { to[i] += from[i].to_f32() }
+}
+
+fn narrow16(from: [f32], mut to: [f16]) {
+    for i in 0..from.len() / 4 { store16(lanes(from, i * 4), mut to, i * 4) }
+}
+
+fn widen16(from: [f16], mut to: [f32]) {
+    for i in 0..from.len() / 4 { wide(from, i * 4).store_slice(mut to, i * 4) }
+}
+
+fn zero16(mut xs: [f16]) { for i in 0..xs.len() { xs[i] = 0.0 } }
+
+/// Lines of `n` rows to rows of `c`, and back.
+fn to_rows(lines: [f32], line: u64, c: u64, n: u64, mut rows: [f32]) {
+    for ch in 0..c { for r in 0..n { rows[r * c + ch] = lines[ch * line + r] } }
+}
+
+fn to_lines(rows: [f32], c: u64, n: u64, mut lines: [f32], line: u64) {
+    for ch in 0..c { for r in 0..n { lines[ch * line + r] = rows[r * c + ch] } }
+}

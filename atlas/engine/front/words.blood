@@ -1,0 +1,347 @@
+/// One word: where its pronunciation comes from. In order:
+///   1. the hand-written exceptions (`exceptions.txt`)
+///   2. the dictionary built from CMUdict
+///   3. regular endings, prefixes and compounds of dictionary words (`morphology.blood`)
+///   4. names in "-leigh" and words in "-virus", put together from their parts
+///   5. the model for unknown words (`g2p.blood`)
+/// Function words, homographs and taught names of several words are decided in `clause.blood`, where the
+/// neighbours are known.
+namespace front
+
+/// Everything that is read once and then only looked at: any number of tasks can share it.
+pub struct Data {
+    pub chars: Chars
+    lexicon: Lexicon
+    /// The phones by the way they are written, and the CMUdict phonemes by theirs.
+    phone_names: Names
+    bases: Names
+    aligner: Aligner
+    guesser: Guesser
+    functions: Names
+    function_rows: Vec<Weak>
+    /// Groups of function words said as one, by their words with one space between; `phrase_starts` has
+    /// the first word of each, and `phrase_length` is the most words a group has.
+    phrases: Names
+    phrase_rows: Vec<Weak>
+    phrase_starts: Names
+    phrase_length: u64
+    exceptions: Names
+    exception_rows: Vec<Vec<u8>>
+    /// Names of several words with a rhythm of their own, kept like the phrases.
+    names: Names
+    name_rows: Vec<Vec<Vec<u8>>>
+    name_starts: Names
+    name_length: u64
+    /// The name of each letter, by its ASCII number.
+    letters: Vec<Vec<u8>>
+    homographs: Homographs
+    rules: Rules
+}
+
+/// Reads the file `pack.py` wrote.
+pub fn Data.load(raw: [u8]) -> Data {
+    assert raw.len() > 12 + SECTIONS * 8 && std.bytes.eq(raw[..8], "WSFRONT1") && std.bytes.load_u32_le(raw, 8).to_u64() == SECTIONS
+    let chars = Chars.load(raw)
+    let phone_names = Names.new()
+    let written = phone_list()
+    for i in 0..written.len() { phone_names.add(written[i], i.to_u32()) }
+    let bases = Names.of(BASES)
+    let aligner = Aligner.load(raw)
+    let lexicon = Lexicon.load(raw)
+
+    let functions = Names.new()
+    let function_rows: Vec<Weak> = []
+    for row in rows(section(raw, SECTION_FUNCTION_WORDS)) {
+        functions.add(row[0], function_rows.len().to_u32())
+        function_rows.push(weak_row(phone_names, row))
+    }
+    let phrases = Names.new()
+    let phrase_rows: Vec<Weak> = []
+    let phrase_starts = Names.new()
+    let phrase_length: u64 = 1
+    for row in rows(section(raw, SECTION_PHRASES)) {
+        let words = words_of(row[0])
+        phrases.add(spaced(words), phrase_rows.len().to_u32())
+        phrase_rows.push(weak_row(phone_names, row))
+        phrase_starts.add(words[0], 0)
+        phrase_length = std.num.max(phrase_length, words.len())
+    }
+    let exceptions = Names.new()
+    let exception_rows: Vec<Vec<u8>> = []
+    let taught = Names.new()
+    let name_rows: Vec<Vec<Vec<u8>>> = []
+    let name_starts = Names.new()
+    let name_length: u64 = 1
+    for row in rows(section(raw, SECTION_EXCEPTIONS)) {
+        assert row.len() == 2
+        let words = words_of(lowered(row[0]))
+        if words.len() == 1 {
+            exceptions.add(words[0], exception_rows.len().to_u32())
+            exception_rows.push(pronunciation(bases, aligner, phone_names, words[0], row[1]) ?? [])
+            continue
+        }
+        // A name of several words: one pronunciation for each, parted by "|".
+        let said: Vec<Vec<u8>> = []
+        let from: u64 = 0
+        let text: [u8] = row[1]
+        for i in 0..=text.len() {
+            if i == text.len() || text[i] == '|' {
+                said.push(pronunciation(bases, aligner, phone_names, words[said.len()], text[from..i]) ?? [])
+                from = i + 1
+            }
+        }
+        assert said.len() == words.len()
+        taught.add(spaced(words), name_rows.len().to_u32())
+        name_rows.push(move said)
+        name_starts.add(words[0], 0)
+        name_length = std.num.max(name_length, words.len())
+    }
+    let letters = Vec.filled<Vec<u8>>(128, [])
+    for row in rows(section(raw, SECTION_LETTERS)) { letters[row[0][0].to_u64()] = from_text(phone_names, row[1]) ?? [] }
+    let homographs = Homographs.load(raw)
+    let rules = Rules.load(chars, raw)
+    Data {
+        chars, lexicon, phone_names, bases, aligner, guesser: Guesser.load(raw), functions, function_rows, phrases, phrase_rows, phrase_starts,
+        phrase_length, exceptions, exception_rows, names: taught, name_rows, name_starts, name_length, letters, homographs, rules,
+    }
+}
+
+/// The words with one space between each two.
+fn spaced(words: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..words.len() {
+        if i > 0 { out.push(' ') }
+        out.push_bytes(words[i])
+    }
+    move out
+}
+
+/// The pronunciation of `word` from the exceptions or the dictionary; nothing when neither has it.
+fn Data.known(d: Data, word: [u8]) -> [u8] {
+    let row = d.exceptions.find(word)
+    if row != NONE { return d.exception_rows[row.to_u64()] }
+    d.lexicon.find(word)
+}
+
+/// The pronunciation of a dictionary word that may be half of a compound. CMUdict is full of surnames; a
+/// word that is also listed with a regular ending ("webs", "screens") is an ordinary one.
+fn Data.ordinary(d: Data, word: [u8]) -> [u8] {
+    if word.len() >= 3 {
+        for ending in ["s", "es", "ed", "ing"] {
+            let longer = word.to_vec()
+            longer.push_str(ending)
+            if d.lexicon.has(longer) { return d.known(word) }
+        }
+    }
+    word[0..0]
+}
+
+/// True for a spelling the tables or the dictionary know.
+pub fn Data.is_word(d: Data, word: [u8]) -> bool { d.lexicon.has(word) || d.functions.has(word) || d.exceptions.has(word) }
+
+/// `is_word` for text: `text` in lower case with `fold`, and then `more` after it.
+fn Data.is_word_text(d: Data, text: [u32], fold: bool, more: str) -> bool {
+    let key = Vec.with_capacity<u8>(text.len() + 4)
+    for c in text {
+        let c = if fold { d.chars.lower(c) } else { c }
+        // A word of the tables is ASCII, so any other character settles it.
+        if c >= 128 { return false }
+        key.push(c.to_u8())
+    }
+    key.push_str(more)
+    d.is_word(key)
+}
+
+/// Gives the word a main stress: on its marked vowel, else on its first vowel.
+fn promote(mut phones: [u8]) {
+    let lesser: u64 = MISS
+    let first: u64 = MISS
+    for i in 0..phones.len() {
+        if stress_of(phones[i]) == 1 { return }
+        if stress_of(phones[i]) == 2 { lesser = i }
+        if first == MISS && is_vowel(phones[i]) { first = i }
+    }
+    let target = if lesser != MISS { lesser } else { first }
+    if target != MISS { phones[target] = with_stress(phones[target], 1) }
+}
+
+/// Letter names, joined: the last letter carries the main stress. "'s" after the letters is the plural sound.
+fn Data.spell(d: Data, letters: [u8]) -> Vec<u8> {
+    let low = lowered(letters)
+    let possessive = ends(low, "'s")
+    let count: u64 = 0
+    let named = if possessive { low.len() - 2 } else { low.len() }
+    for i in 0..named { if low[i] < 128 && d.letters[low[i].to_u64()].len() > 0 { count += 1 } }
+    let out: Vec<u8> = []
+    let index: u64 = 0
+    for i in 0..named {
+        if low[i] >= 128 || d.letters[low[i].to_u64()].len() == 0 { continue }
+        for p in d.letters[low[i].to_u64()] { out.push(if stress_of(p) != 0 && index + 1 < count { with_stress(p, 2) } else { p }) }
+        index += 1
+    }
+    if possessive && out.len() > 0 { plural(out) } else { out }
+}
+
+/// The model for unknown words, then the rules of `convert`, on one spelling.
+fn Data.guess(d: Data, word: [u8], found: Found) -> Vec<u8> {
+    let spelling = d.guesser.spellable(word)
+    let row = found.spellings.find(spelling)
+    let symbols = if row != NONE { found.symbols[row.to_u64()].clone() } else { d.guesser.predict(spelling) }
+    // The model names each phoneme by itself, and between two possible vowels before an r it sometimes names
+    // neither ("okafor" ends in F R). An r with no vowel beside it is a syllable: write it as one.
+    let count = symbols.len()
+    for i in 0..count {
+        let beside = (i > 0 && symbols[i - 1] >> 6 != NO_STRESS) || (i + 1 < count && symbols[i + 1] >> 6 != NO_STRESS)
+        if symbols[i] == (CMU_R | NO_STRESS << 6) && !beside { symbols[i] = CMU_ER }
+    }
+    let voiced = false
+    for s in symbols { if s >> 6 != NO_STRESS { voiced = true } }
+    if !voiced { return d.spell(word) }
+    // Every word said alone has a main stress, even when the model marked none.
+    let phones = convert(spelling, symbols, d.aligner.align(spelling, symbols))
+    promote(mut phones)
+    move phones
+}
+
+/// Pronunciations found by rule or by the model, kept so that each word is worked out once. One per task.
+pub struct Found {
+    priv names: Names
+    priv rows: Vec<Vec<u8>>
+    /// What the model said of the spellings it was asked about ahead of the reading, several at a time.
+    priv spellings: Names
+    priv symbols: Vec<Vec<u8>>
+}
+
+pub fn Found.new() -> Found { Found { names: Names.new(), rows: [], spellings: Names.new(), symbols: [] } }
+
+/// Keeps what the model said of `spelling`.
+pub fn Found.learn(mut found: Found, spelling: [u8], symbols: [u8]) {
+    if found.spellings.has(spelling) { return }
+    found.spellings.add(spelling, found.symbols.len().to_u32())
+    found.symbols.push(symbols.to_vec())
+}
+
+pub fn Found.knows(found: Found, spelling: [u8]) -> bool { found.spellings.has(spelling) }
+
+/// The spelling the model is asked about for `word`, if it comes to that: without the "'s", which is
+/// added to what the model says.
+fn Data.spelling_for(d: Data, word: [u8]) -> Vec<u8> {
+    let n = word.len()
+    d.guesser.spellable(if ends(word, "'s") && n > 3 { word[..n - 2] } else { word })
+}
+
+/// Words met in a look ahead through a text, and the spellings among them to ask the model about.
+pub struct Ahead { priv seen: Names, priv spelt: Names, pub spellings: Vec<Vec<u8>> }
+
+pub fn Ahead.new() -> Ahead { Ahead { seen: Names.new(), spelt: Names.new(), spellings: [] } }
+
+/// Notes `word`, in small letters, if the dictionary and the rules for endings do not have it. A word noted
+/// here and never asked for costs time and nothing else; one missed is worked out when its turn comes.
+pub fn Data.look_ahead(d: Data, word: [u8], mut ahead: Ahead) {
+    if d.known(word).len() > 0 || ahead.seen.has(word) { return }
+    ahead.seen.add(word, 0)
+    if derive(d, word, 0).len() > 0 { return }
+    let spelling = d.spelling_for(word)
+    if spelling.len() == 0 || ahead.spelt.has(spelling) { return }
+    ahead.spelt.add(spelling, 0)
+    ahead.spellings.push(move spelling)
+}
+
+/// Asks the model about `spellings`, which stand longest first, a few at a time.
+pub fn Data.ask(d: Data, spellings: [Vec<u8>]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < spellings.len() {
+        let to = std.num.min(at + AT_ONCE, spellings.len())
+        out.append_move(d.guesser.predict_all(spellings[at..to]))
+        at = to
+    }
+    move out
+}
+
+/// Words the model reads side by side. More would not fit close at hand with the weights they share.
+pub const AT_ONCE: u64 = 8
+
+fn Found.keep(mut found: Found, word: [u8], phones: [u8]) {
+    found.names.add(word, found.rows.len().to_u32())
+    found.rows.push(phones.to_vec())
+}
+
+/// Two kinds of new word the model reads badly. A name in "-leigh" is said like the same name in "-ley"
+/// (Kayleigh). A word in "-virus" is its first part, from the dictionary or the model, and then "virus".
+fn Data.from_parts(d: Data, word: [u8], mut found: Found) -> Vec<u8> {
+    if ends(word, "'s") && word.len() > 3 {
+        let inner = d.from_parts(word[..word.len() - 2], mut found)
+        return if inner.len() > 0 { plural(inner) } else { inner }
+    }
+    // "leigh" or "leighs" at the end, after two letters or more.
+    let tail = if ends(word, "leigh") { 5u64 } else if ends(word, "leighs") { 6u64 } else { 0u64 }
+    if tail != 0 && word.len() >= tail + 2 && is_small(word[word.len() - tail - 1]) && is_small(word[word.len() - tail - 2]) {
+        let other = word[..word.len() - tail].to_vec()
+        other.push_str(if tail == 5 { "ley" } else { "leys" })
+        return d.word(other, mut found)
+    }
+    for last in ["viruses", "virus"] {
+        if ends(word, last) && word.len() > last.len() + 2 {
+            let second = d.known(last)
+            if second.len() > 0 {
+                let first = d.word(word[..word.len() - last.len()], mut found)
+                let phones = compound(first, second)
+                settle_stress(mut phones)
+                promote(mut phones)
+                return phones
+            }
+        }
+    }
+    []
+}
+
+@inline fn is_small(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+/// The phones of one spelling in lower case.
+pub fn Data.word(d: Data, word: [u8], mut found: Found) -> Vec<u8> {
+    let known = d.known(word)
+    if known.len() > 0 { return known.to_vec() }
+    let row = found.names.find(word)
+    if row != NONE { return found.rows[row.to_u64()].clone() }
+    let phones = derive(d, word, 0)
+    if phones.len() > 0 {
+        settle_stress(mut phones)
+    } else {
+        phones = d.from_parts(word, mut found)
+    }
+    if phones.len() == 0 && ends(word, "'s") && word.len() > 3 { phones = plural(d.guess(word[..word.len() - 2], found)) }
+    if phones.len() == 0 { phones = d.guess(word, found) }
+    found.keep(word, phones)
+    move phones
+}
+
+/// As `Data.word`, when several tasks read one text: what one task works out, the others take from `common`
+/// and do not work out again. A task looks in its own `found` first, which needs no lock.
+pub fn Data.shared_word(d: Data, word: [u8], mut found: Found, common: std.sync.Mutex<Found>) -> Vec<u8> {
+    let known = d.known(word)
+    if known.len() > 0 { return known.to_vec() }
+    let row = found.names.find(word)
+    if row != NONE { return found.rows[row.to_u64()].clone() }
+    let theirs: Vec<u8> = common.with { mut all =>
+        let row = all.names.find(word)
+        if row == NONE { [] } else { all.rows[row.to_u64()].clone() }
+    }
+    if theirs.len() > 0 {
+        found.keep(word, theirs)
+        return theirs
+    }
+    // What the model said of it ahead of the reading, if it was asked.
+    let spelling = d.spelling_for(word)
+    if !found.knows(spelling) {
+        let symbols: Vec<u8> = common.with { mut all =>
+            let row = all.spellings.find(spelling)
+            if row == NONE { [] } else { all.symbols[row.to_u64()].clone() }
+        }
+        if symbols.len() > 0 { found.learn(spelling, symbols) }
+    }
+    // Worked out with the lock open: two tasks may now and then do the same word, and get the same answer.
+    let phones = d.word(word, mut found)
+    common.with { mut all => if all.names.find(word) == NONE { all.keep(word, phones) } }
+    move phones
+}
