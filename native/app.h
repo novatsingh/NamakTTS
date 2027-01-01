@@ -18,6 +18,10 @@ JNIEXPORT jstring JNICALL Java_org_namak_namaktts_MainActivity_runNative(
 #include <windows.h>
 #endif
 int main(int argc,char **argv){
+    if(argc==2 && strcmp(argv[1],"--version")==0){
+        printf("NamakTTS %s\n",NAMAKTTS_VERSION);
+        return 0;
+    }
     const char *usage="namaktts message.txt speech.wav [style]";
     if(argc<3||argc>4){fprintf(stderr,"%s\n",usage);return 2;}
     const char *err=speech(".",argv[1],argv[2],argc==4?argv[3]:"natural");

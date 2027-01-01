@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
     private static final String TITLE=TTS?"NamakTTS":"NamakSSR";
     private static final ExecutorService WORKER=Executors.newSingleThreadExecutor(
         r -> new Thread(null,r,"Speech",16*1024*1024));
-    private static synchronized native String runNative(String data,String source,String output,String style);
+    public static synchronized native String runNative(String data,String source,String output,String style);
     private EditText editor;
     private TextView status,result;
     private Button go,save,play,choose;
@@ -56,7 +56,10 @@ public final class MainActivity extends Activity {
         });
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(22),dp(24),dp(22),dp(40));
         sc.addView(body);setContentView(sc);
-        label("N A M A K    /    O F F L I N E",12,ACCENT,0).setTypeface(Typeface.MONOSPACE);
+        String version="";
+        try { version=getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
+        catch(android.content.pm.PackageManager.NameNotFoundException ignored) {}
+        label("N A M A K    /    O F F L I N E    /    "+version,12,ACCENT,0).setTypeface(Typeface.MONOSPACE);
         label(TITLE,37,LIGHT,10).setTypeface(Typeface.DEFAULT_BOLD);
         label(TTS?"English text to speech  ·  24 kHz":"English speech to text  ·  65M",16,MUTED,2);
         if(TTS){

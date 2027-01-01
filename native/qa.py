@@ -7,6 +7,14 @@ tts=Path('namaktts.py').exists()
 pkg='org.namak.'+('namaktts' if tts else 'namakssr')
 apk=next(Path('dist').glob('*.apk'))
 print(adb('install','-r',apk))
+if tts:
+    version=Path('VERSION').read_text().strip()
+    assert 'versionName='+version in adb('shell','dumpsys','package',pkg).decode()
+    print(adb('install','-r','build/android/check/test.apk'))
+    report=adb('shell','am','instrument','-w',pkg+'.check/.SpeechTests').decode()
+    print(report,flush=True)
+    if 'NAMAK_TEST_OK' not in report:raise RuntimeError('The on-device synthesis suite failed')
+    adb('shell','am','force-stop',pkg)
 adb('shell','am','start','-W','-n',pkg+'/.MainActivity')
 def wait(label,tap=False):
     deadline=time.monotonic()+110

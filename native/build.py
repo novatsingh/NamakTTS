@@ -6,7 +6,7 @@ os.chdir(root)
 tts=Path('namaktts.py').exists()
 title='NamakTTS' if tts else 'NamakSSR'
 exe=title.lower()
-ver='0.7.1' if tts else '2.2.1'
+ver=Path('VERSION').read_text().strip() if tts else '2.2.1'
 model='namakssr-65m.q8'
 models=[Path('atlas/atlas_tts/data')/file for file in ('front.bin','weights.bin')] if tts else [Path('models')/model]
 sample=Path('examples/hello.txt' if tts else 'examples/train.wav')
@@ -21,6 +21,9 @@ def run(*args,**kw):
 def packdata(folder):
     folder.mkdir(exist_ok=True,parents=True)
     for p in [*models,sample]:sh.copy(p,folder)
+    if tts:
+        for p in Path('atlas/licenses').glob('*.txt'):
+            sh.copy(p,folder/('atlas-'+p.name))
     for p in ['LICENSE','NOTICE']+(['native/BLOOD-LICENSE','native/THIRD-PARTY-NOTICES.md','native/UNICODE-LICENSE.txt','atlas/NOTICE','atlas/LICENSE'] if tts else ['licenses/SpeedASR.txt','LICENSES.txt']):
         sh.copy(p,folder/('atlas-'+Path(p).name if p.startswith('atlas/') else Path(p).name))
 if target=='objects':
@@ -35,7 +38,7 @@ if not tts:
     run(sys.executable,'native/prepare.py',build)
 def compile_app(cc,tag,out,flags):
     args=['-std=gnu11','-O3','-fno-strict-aliasing','-Inative','-I'+str(build),*flags,'native/engine.c']
-    if tts:args.append(Path('build/objects')/(tag+'.o'))
+    if tts:args.extend(['-DNAMAKTTS_VERSION="'+ver+'"',Path('build/objects')/(tag+'.o')])
     else:args+=['-iquote','src','src/audio.c','-ffast-math']
     run(cc,*args,'-lm','-o',out)
 if target=='android':
@@ -72,6 +75,8 @@ with tempfile.TemporaryDirectory(prefix='Namak test ') as tmp:
         assert corr>.80
         run(app,sample.name,'calm.wav','calm',cwd=test)
         assert pcm(test/'calm.wav')!=a
+        import regression
+        regression.desktop(app,test,ver)
     else:
         assert (test/result).read_text().strip()==Path('examples/train.txt').read_text().strip()
         print('Transcript matched reference')

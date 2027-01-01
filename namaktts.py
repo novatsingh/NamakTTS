@@ -271,7 +271,7 @@ class Pool:
     def __exit__(self,*args):self.close()
 def main():
     a=argparse.ArgumentParser(description='NamakTTS 0.8 · Offline English speech')
-    a.add_argument('--version', action='version', version='NamakTTS 0.8.0')
+    a.add_argument('--version', action='version', version='NamakTTS '+(ROOT/'VERSION').read_text().strip())
     a.add_argument('text',type=Path)
     a.add_argument('output',type=Path)
     a.add_argument('--jobs',type=int,default=1,help='Independent sentence workers, 1–16')

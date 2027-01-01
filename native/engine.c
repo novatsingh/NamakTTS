@@ -79,6 +79,31 @@ void namaktts_depth3(U rows,const float*a,const float*w,const float*b,float*out)
         out[i*128+j]=sum;
     }
 }
+// Portable version of the 0.8 acoustic normalization. Independent lanes
+// allow Clang and GCC to vectorize for the CPU selected by the host build.
+U namaktts_frames8(U rows,const float *x,const float *scale,const float *bias,float *y){
+    for(U r=0;r<rows;r++,x+=128,y+=128){
+        float sum[16],z[128];
+        for(int i=0;i<16;i++)
+            sum[i]=((x[i]+x[i+16])+(x[i+32]+x[i+48]))+
+                   ((x[i+64]+x[i+80])+(x[i+96]+x[i+112]));
+        for(int d=8;d;d/=2)for(int i=0;i<d;i++)sum[i]+=sum[i+d];
+        float mean=sum[0]*(1.f/128);
+        for(int i=0;i<128;i++)z[i]=x[i]-mean;
+        for(int i=0;i<16;i++){
+            float q[4];
+            for(int j=0;j<4;j++){
+                float a=z[i+32*j],b=z[i+32*j+16];
+                q[j]=a*a+b*b;
+            }
+            sum[i]=(q[0]+q[1])+(q[2]+q[3]);
+        }
+        for(int d=8;d;d/=2)for(int i=0;i<d;i++)sum[i]+=sum[i+d];
+        float inv=1.f/sqrtf(sum[0]*(1.f/128)+1.e-5f);
+        for(int i=0;i<128;i++)y[i]=(z[i]*inv)*scale[i]+bias[i];
+    }
+    return 1;
+}
 // Request the model's standard DSP path in place of x86 fused kernels.
 U namaktts_joint6(void){return 0;}
 U namaktts_grid7(void*a,void*b,void*c,void*d,void*e){return 0;}
