@@ -11,17 +11,44 @@ Compare the same sentence in three styles. Each link opens a WAV file.
 
 **[▶ Natural](https://raw.githubusercontent.com/novatsingh/namaktts/main/examples/hello.wav)** &nbsp; · &nbsp; **[▶ Calm](https://raw.githubusercontent.com/novatsingh/namaktts/main/examples/calm.wav)** &nbsp; · &nbsp; **[▶ Excited](https://raw.githubusercontent.com/novatsingh/namaktts/main/examples/excited.wav)**
 
-## Where can I run it?
-
-| Device | How to try it |
-| --- | --- |
-| Windows 10 or 11 | Open Ubuntu in WSL2 on a compatible Intel or AMD PC. Run the commands below inside Ubuntu. |
-| macOS, Android or iPhone | [Open the notebook in Colab](https://colab.research.google.com/github/novatsingh/namaktts/blob/main/demo.ipynb) and run both cells on a hosted CPU. |
-| Linux PC or server | Run locally on an x86-64-v3 processor with Python 3.11+ and glibc 2.34+. |
-
-The packaged voice passed [speech generation tests on Ubuntu 24.04](https://github.com/novatsingh/namaktts/actions/runs/53109253717) and local tests on Debian 13. WSL2 and Colab need a compatible CPU and are unverified here. Colab runs on a remote machine. Keep private material on your own computer. This release has no native Windows, Mac or mobile app.
-
 ## Quick start
+
+Download the file for your device. **Windows, Mac and Android packages include the model** and work offline without Python or an account.
+
+| Device | Download | First run |
+| --- | --- | --- |
+| Windows x64 | [Windows ZIP](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/NamakTTS-0.7.1-Windows-x64.zip) | Extract the entire folder and double-click `Start.cmd`. |
+| Mac with Apple Silicon or Intel | [Universal ZIP](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/NamakTTS-0.7.1-macOS-Universal.zip) | Extract the folder and open `Start.command`. |
+| Android 8+ · ARM64 or x86-64 | [Android APK](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/NamakTTS-0.7.1-Android.apk) | Install the preview, open NamakTTS and tap **Generate speech**. |
+| Linux x86-64-v3 | [Optimized build](https://github.com/novatsingh/namaktts/releases/tag/v0.7.0) | Follow the [Linux instructions](#linux-setup). |
+
+[Checksums](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/SHA256SUMS.txt) · [Android screenshot](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/preview.png) · [Build and test results](https://github.com/novatsingh/namaktts/actions/runs/53110750520)
+
+### Use your own text
+
+On Android, edit the text, choose a speaking style and tap **Generate speech**. Play the result or save a WAV. All processing stays on the device.
+
+On a computer, open a terminal in the extracted folder. Supply a UTF-8 text file up to 4,096 bytes and a new output filename. The result is a 24 kHz WAV.
+
+```sh
+./namaktts message.txt hello.wav calm
+```
+
+The last argument selects an optional style. Choose natural, calm, happy, serious, excited, sad, angry, afraid or disgusted. Keep the data files alongside the executable. Windows also supports dragging your input onto `Start.cmd`.
+
+<details>
+<summary>Supported systems, signing and test coverage</summary>
+
+- Windows x64 and Apple Silicon macOS passed native sample tests. The Mac binary also includes an Intel slice. The minimum macOS target is 11.
+- The APK passed its sample test in an Android 15 x86-64 emulator. ARM64 is included. Physical Android devices and Intel Macs have not been tested.
+- The Windows binary is unsigned. The Mac executable has an ad hoc signature and is not notarized. Your system may flag or block the download. Review the [source and build instructions](native/README.md) before using the preview.
+- This Android preview uses a temporary signing certificate. Save your results before uninstalling. An update signed with another certificate will require a fresh install.
+- The desktop and Android builds use portable CPU code. Linux-specific options and benchmark numbers below apply to the optimized build. Colab runs remotely.
+
+</details>
+
+## Linux setup
+
 
 The voice and pronunciation dictionary are included. Once you have the files, generation works offline without an API key or GPU.
 
@@ -33,7 +60,7 @@ python3 namaktts.py examples/hello.txt hello.wav
 
 Play `hello.wav` in your audio player. Choose a new output name each time. If you used a ZIP download, first run `chmod +x namaktts bin/namaktts-*`.
 
-## Try your own words
+## Advanced Linux options
 
 ```sh
 printf '%s\n' 'Good morning. Your coffee is ready.' > message.txt

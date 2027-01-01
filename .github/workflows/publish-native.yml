@@ -1,0 +1,62 @@
+name: Release tested native apps
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['docs/native-build.json']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false, fetch-depth: 2}
+      - name: Check the workflow, source revision and result
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(jq -er '.run' docs/native-build.json)
+          [[ "$run" =~ ^[0-9]+$ ]]
+          revision=$(jq -er '.commit' docs/native-build.json)
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/run.json"
+          jq -e --arg sha "$revision" '.conclusion=="success" and .head_sha==$sha and .head_branch=="main" and .event=="push" and .path==".github/workflows/native.yml"' "$RUNNER_TEMP/run.json"
+          echo "SOURCE_RUN=$run" >> "$GITHUB_ENV"
+      - name: Download exactly the three tested packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir release
+          for os in android windows mac; do
+            gh run download "$SOURCE_RUN" -n "app-$os" -D release
+          done
+          gh run download "$SOURCE_RUN" -n screenshot -D release
+          cd release
+          test -f preview.png
+          test -f *-Android.apk
+          test -f *-Windows-x64.zip
+          test -f *-macOS-Universal.zip
+          for f in *.zip *.apk; do unzip -tq "$f"; done
+          unzip -Z1 *.apk | grep -Fx 'lib/arm64-v8a/libspeech.so'
+          unzip -Z1 *.apk | grep -Fx 'lib/x86_64/libspeech.so'
+          sha256sum *.apk *.zip preview.png > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish versioned assets and Android screenshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -er '.version' docs/native-build.json)
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version"; then
+            echo "Release tag already exists"
+            exit 1
+          fi
+          title=$(jq -er '.title' docs/native-build.json)
+          gh release create "v$version" release/* --title "$title $version" --target "$GITHUB_SHA" --notes-file docs/native-release.md
