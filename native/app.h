@@ -1,0 +1,27 @@
+#ifdef __ANDROID__
+#include <jni.h>
+JNIEXPORT jstring JNICALL Java_org_namak_namaktts_MainActivity_runNative(
+    JNIEnv *env,jobject self,jstring data,jstring input,jstring output,jstring style){
+    const char *a=(*env)->GetStringUTFChars(env,data,NULL);
+    const char *b=(*env)->GetStringUTFChars(env,input,NULL);
+    const char *c=(*env)->GetStringUTFChars(env,output,NULL);
+    const char *d=(*env)->GetStringUTFChars(env,style,NULL);
+    const char *err=speech(a,b,c,d);
+    (*env)->ReleaseStringUTFChars(env,data,a);
+    (*env)->ReleaseStringUTFChars(env,input,b);
+    (*env)->ReleaseStringUTFChars(env,output,c);
+    (*env)->ReleaseStringUTFChars(env,style,d);
+    return (*env)->NewStringUTF(env,err?err:"");
+}
+#else
+#ifdef _WIN32
+#include <windows.h>
+#endif
+int main(int argc,char **argv){
+    const char *usage="namaktts message.txt speech.wav [style]";
+    if(argc<3||argc>4){fprintf(stderr,"%s\n",usage);return 2;}
+    const char *err=speech(".",argv[1],argv[2],argc==4?argv[3]:"natural");
+    if(err){fprintf(stderr,"%s\n",err);return 1;}
+    printf("Saved %s\n",argv[2]);return 0;
+}
+#endif

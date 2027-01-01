@@ -1,0 +1,56 @@
+name: Native apps
+on:
+  push:
+    branches: [main]
+    paths: ['native/**', '.github/workflows/native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  objects:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - name: Lower the portable voice to native objects
+        if: hashFiles('namaktts.py') != ''
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-19
+          python3 native/build.py objects
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('namaktts.py') != ''
+        with:
+          name: voice-objects
+          path: build/objects/*.o
+          if-no-files-found: error
+  desktop:
+    needs: objects
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows
+          - os: macos-latest
+            target: mac
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        if: hashFiles('namaktts.py') != ''
+        with:
+          name: voice-objects
+          path: build/objects
+      - name: Compile and test native executable
+        run: python native/build.py ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.target }}
+          path: dist/*.zip
+          if-no-files-found: error
