@@ -14,9 +14,9 @@ All nine WAVs contain distinct, non-silent 24 kHz mono PCM16 signals. None reach
 
 [See all nine transcripts and signal checks](listening.json) · [Check the 0.8 port](testing.md)
 
-Run `python3 tests/listen.py` from the project root for the signal checks. For a separate recognition check with NamakSSR on a compatible x86-64-v3 Linux machine, install FFmpeg, clone [NamakSSR](https://github.com/novatsingh/NamakSSR) next to this checkout and run the following commands.
+Run `python3 tests/listen.py` from the project root for the signal checks. For a separate recognition check with NamakASR on a compatible x86-64-v3 Linux machine, install FFmpeg, clone [NamakASR](https://github.com/novatsingh/NamakASR) next to this checkout and run the following commands.
 
 ```sh
-make -C ../NamakSSR setup
-python3 tests/listen.py --ssr ../NamakSSR
+make -C ../NamakASR setup
+python3 tests/listen.py --asr ../NamakASR
 ```

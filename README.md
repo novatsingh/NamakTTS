@@ -137,4 +137,4 @@ See the [Apache 2.0 license](LICENSE), [notices](NOTICE), [Atlas credits](atlas/
 
 ---
 
-**Explore the Namak projects** &nbsp; [Namak](https://github.com/novatsingh/namak) &nbsp; · &nbsp; **NamakTTS** &nbsp; · &nbsp; [NamakSSR Fast](https://github.com/novatsingh/namakssr)
+**Explore the Namak projects** &nbsp; [Namak](https://github.com/novatsingh/namak) &nbsp; · &nbsp; **NamakTTS** &nbsp; · &nbsp; [NamakASR Live](https://github.com/novatsingh/NamakASR)

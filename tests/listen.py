@@ -10,7 +10,7 @@ import tempfile
 import wave
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--ssr', type=Path, help='Path to an initialized NamakSSR checkout')
+parser.add_argument('--asr','--ssr', type=Path, help='Path to an initialized NamakASR checkout')
 args = parser.parse_args()
 examples = Path(__file__).resolve().parents[1] / 'examples'
 reference = (examples / 'hello.txt').read_text().strip()
@@ -26,13 +26,13 @@ for file in sorted(examples.glob('*.wav')):
     row = dict(seconds=round(len(pcm) / 24000, 3),
                full_scale_samples=sum(v in (-32768,32767) for v in pcm),
                pcm_sha256=hashlib.sha256(raw).hexdigest())
-    if args.ssr:
+    if args.asr:
         with tempfile.TemporaryDirectory() as tmp:
             down = Path(tmp) / 'clip.wav'
             subprocess.run(['ffmpeg','-loglevel','error','-i',file,'-ar','16000',
                             '-ac','1','-c:a','pcm_s16le',down],check=True)
-            text = subprocess.check_output([args.ssr / 'bin/namakssr-avx2',
-                args.ssr / 'models/namakssr-65m.q8',down], text=True).strip()
+            text = subprocess.check_output([args.asr / 'bin/namakssr-avx2',
+                args.asr / 'models/namakssr-65m.q8',down], text=True).strip()
             row.update(transcript=text, exact=text == reference)
     rows['natural' if file.stem == 'hello' else file.stem] = row
 assert len(set(row['pcm_sha256'] for row in rows.values())) == 9
