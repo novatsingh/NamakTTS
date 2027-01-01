@@ -1,8 +1,21 @@
 # Testing NamakTTS
 
-The rebuilt worker produced identical PCM to NovaTTS 0.7 on all 21 prompts in [the regression set](../tests/21.txt) on an AMD EPYC 9V74. Each comparison started a fresh default worker on the same host. The [SHA-256 pairs](parity.json) cover PCM payloads only. Different vector paths or compiler versions may give different hashes. This verifies release continuity on these inputs. It gives no human preference score.
+The rebuilt worker produced identical PCM to NovaTTS 0.8 on all 21 prompts in [the regression set](../tests/21.txt) on an AMD EPYC 9V74. Each comparison started a fresh default worker on the same host. The [SHA-256 pairs](parity.json) cover PCM payloads only. Different vector paths or compiler versions may give different hashes. This verifies that the 0.8 port reproduces the reference on these inputs. See the [separate comparison](comparison.md). It gives no human preference score.
 
-`make test` synthesizes the demo in a temporary directory, verifies the WAV format and a nonempty signal, checks that output files cannot be overwritten, runs a second style with two workers and rejects an invalid worker count.
+`make test` synthesizes the demo in a temporary directory, verifies the WAV format and a nonempty signal, checks that output files cannot be overwritten, runs a second style with two workers and rejects an invalid worker count. It also checks the CLI version, all 21 prompts across streaming and batch modes, mostly empty queues and bounded service windows.
+
+For repeated requests from Python, keep the worker pool alive and choose a worker count that fits the available CPU slots.
+
+```python
+from service import Service
+
+with Service(workers=2) as speech:
+    for batch in speech.windows(["Welcome.", "Your train is ready."], limit=32):
+        for pcm in batch:
+            print(len(pcm) / 48000)
+```
+
+Each result is a complete mono PCM16 buffer in input order. The window limit ranges from 1 to 256 sentences.
 
 The benchmark warms a persistent pool once and reports audio seconds divided by the median elapsed time for a complete batch. Loading and WAV writing are outside that timer. It does fresh synthesis on every round.
 

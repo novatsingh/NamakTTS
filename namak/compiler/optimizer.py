@@ -264,3 +264,42 @@ def fast_record(body,e,sym,data,cursor,n,key):
     e.end();e.end()
     e.write('#endif')
     passes.log(e,'guarded_decimal_record',body[2],skip=2)
+
+
+def bounded_increments(program):
+    """Prove a checked increment cannot exceed the number of loop iterations.
+
+    Only immediately preceding declarations may initialize a candidate. Namak
+    passes scalars by value. A single syntactic assignment under conditionals
+    and no inner iteration gives at most one increment per trip. Both byte/array
+    lengths and exclusive u64 ranges permit at most UINT64_MAX trips.
+    """
+    proven=set()
+    def assignments(body):
+        for stmt in body:
+            if stmt.op=='set':
+                yield stmt.a
+            elif stmt.op=='if':
+                yield from assignments(stmt.a[1])
+                yield from assignments(stmt.a[2])
+            elif stmt.op not in ('var','let','print','store'):
+                raise ValueError('unhandled control flow')
+    for _,_,body in program.values():
+        zero=set()
+        for stmt in body:
+            if stmt.op in ('var','let'):
+                var,initial=stmt.a
+                if stmt.op=='var' and var.t=='u64' and lit(initial,0):
+                    zero.add(var)
+                continue
+            if stmt.op=='for' and zero:
+                try:
+                    writes=list(assignments(stmt.a[3]))
+                except ValueError:
+                    writes=[]
+                for var,value in writes:
+                    if (var in zero and value.op=='checked_add' and value.a[0] is var
+                            and lit(value.a[1],1) and sum(v is var for v,_ in writes)==1):
+                        proven.add(value)
+            zero.clear()
+    return proven

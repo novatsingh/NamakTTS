@@ -1,0 +1,10 @@
+{
+  "binary": {
+    "path": "binary.namak",
+    "sha256": "7195b7f1a38e575bad2ac651eb9f524499064b745e2725860f1b546916f77c28"
+  },
+  "metrics": {
+    "path": "metrics.namak",
+    "sha256": "708c49e4f9110d3a0102a15f7ff56284d9980102e33eee0aaa68dd0385575e7f"
+  }
+}

@@ -6,7 +6,47 @@
   "warmup_batches": 1,
   "measure": "aggregate audio seconds / median warm batch seconds, excluding worker startup and WAV writing",
   "batches": [
-    {"jobs":1, "seconds":[0.09049,0.09001,0.09181,0.09668,0.09234,0.09572,0.09714], "reported_speed":1418.2},
-    {"jobs":4, "seconds":[0.02623,0.04118,0.04216,0.04016,0.03221,0.02768,0.02679], "reported_speed":4065.3}
-  ]
+    {
+      "jobs": 1,
+      "seconds": [
+        0.0854,
+        0.08446,
+        0.0854,
+        0.08471,
+        0.08389,
+        0.08813,
+        0.08526
+      ],
+      "reported_speed": 1535.9
+    },
+    {
+      "jobs": 4,
+      "seconds": [
+        0.03141,
+        0.03091,
+        0.02566,
+        0.02444,
+        0.02416,
+        0.02526,
+        0.02587
+      ],
+      "reported_speed": 5103.1
+    },
+    {
+      "jobs": 9,
+      "seconds": [
+        0.01863,
+        0.01969,
+        0.03358,
+        0.01877,
+        0.01882,
+        0.02213,
+        0.02018
+      ],
+      "reported_speed": 6651.8
+    }
+  ],
+  "version": "0.8.0",
+  "worker_sha256": "4f91aa89ffb32e4a6eb875367e82ce220d149adb176acac4c8250293f161210a",
+  "precision": "The CLI prints wall seconds rounded to five decimals and computes throughput before rounding."
 }

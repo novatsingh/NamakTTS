@@ -1,0 +1,21 @@
+
+// Restrict the faster reduction order to the acoustic student.
+WIDE static void frames8(int n,const float*x,const float*a,const float*b,float*y){
+ for(int i=0;i<n;i++,x+=128,y+=128){
+    __m512 v[8],z[8];
+    for(int j=0;j<8;j++)v[j]=_mm512_loadu_ps(x+j*16);
+    __m512 s=((v[0]+v[1])+(v[2]+v[3]))+((v[4]+v[5])+(v[6]+v[7]));
+    __m512 u=_mm512_set1_ps(_mm512_reduce_add_ps(s)*(1.f/128));
+    for(int j=0;j<8;j++)z[j]=v[j]-u;
+    __m512 q[4];
+    for(int j=0;j<4;j++)q[j]=_mm512_fmadd_ps(z[2*j],z[2*j],z[2*j+1]*z[2*j+1]);
+    float var=_mm512_reduce_add_ps((q[0]+q[1])+(q[2]+q[3]))*(1.f/128);
+    __m512 inv=_mm512_set1_ps(1.f/sqrtf(var+1.e-5f));
+    for(int j=0;j<8;j++)_mm512_storeu_ps(y+j*16,_mm512_fmadd_ps(z[j]*inv,_mm512_loadu_ps(a+j*16),_mm512_loadu_ps(b+j*16)));
+ }
+}
+uint64_t namaktts_frames8(uint64_t n,const float*x,const float*a,const float*b,float*y){
+    if(!namaktts_wide())return 0;
+    frames8(n,x,a,b,y);
+    return 1;
+}

@@ -1,4 +1,4 @@
-<a href="https://novatsingh.github.io/Namak/#voice"><img src="docs/banner.svg" width="100%" alt="NamakTTS 0.7.1 · Give English text a voice."></a>
+<a href="https://novatsingh.github.io/Namak/#voice"><img src="docs/banner.svg" width="100%" alt="NamakTTS 0.8.0 · Give English text a voice."></a>
 
 <p align="center">
   <a href="https://github.com/novatsingh/NamakTTS/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/novatsingh/NamakTTS?style=flat-square&amp;labelColor=213b32&amp;color=287754"></a>
@@ -17,22 +17,24 @@ The live demo sends custom text to a public Hugging Face Space. Use the offline 
 
 > The train leaves at seven in the morning. Please meet me at the station.
 
-[Natural](https://novatsingh.github.io/Namak/samples/hello.wav) · [Calm](https://novatsingh.github.io/Namak/samples/calm.wav) · [Happy](https://novatsingh.github.io/Namak/samples/happy.wav) · [Serious](https://novatsingh.github.io/Namak/samples/serious.wav) · [Excited](https://novatsingh.github.io/Namak/samples/excited.wav) · [Sad](https://novatsingh.github.io/Namak/samples/sad.wav) · [Angry](https://novatsingh.github.io/Namak/samples/angry.wav) · [Afraid](https://novatsingh.github.io/Namak/samples/afraid.wav) · [Disgusted](https://novatsingh.github.io/Namak/samples/disgusted.wav)
+[Natural](examples/hello.wav) · [Calm](examples/calm.wav) · [Happy](examples/happy.wav) · [Serious](examples/serious.wav) · [Excited](examples/excited.wav) · [Sad](examples/sad.wav) · [Angry](examples/angry.wav) · [Afraid](examples/afraid.wav) · [Disgusted](examples/disgusted.wav)
 
 [Compare two styles blind](https://novatsingh.github.io/Namak/#voice) · [Listening protocol](docs/quality.md)
 
 ## Quick start
 
-Download the file for your device. **Windows, Mac and Android packages include the model** and work offline without Python or an account.
+**Linux 0.8.0** adds phrase shaping, faster acoustic normalization on supported CPUs and a fix for batches containing empty lines. [What changed](CHANGELOG.md) · [Release notes](docs/release.md)
+
+The Windows, macOS and Android downloads remain on **0.7.1**. These packages include the model and work offline without Python or an account.
 
 | Device | Download | First run |
 | --- | --- | --- |
 | Windows x64 | [Windows ZIP](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/NamakTTS-0.7.1-Windows-x64.zip) | Extract the entire folder and double-click `Start.cmd`. |
 | Mac with Apple Silicon or Intel | [Universal ZIP](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/NamakTTS-0.7.1-macOS-Universal.zip) | Extract the folder and open `Start.command`. |
 | Android 8+ · ARM64 or x86-64 | [Android APK](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/NamakTTS-0.7.1-Android.apk) | Install the preview, open NamakTTS and tap **Generate speech**. |
-| Linux x86-64-v3 | [Optimized build](https://github.com/novatsingh/namaktts/releases/tag/v0.7.0) | Follow the [Linux instructions](#linux-setup). |
+| Linux x86-64-v3 | [Linux source and binaries](https://github.com/novatsingh/NamakTTS/archive/refs/heads/main.zip) | Follow the [Linux instructions](#linux-setup). |
 
-[Checksums](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/SHA256SUMS.txt) · [Android screenshot](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/preview.png) · [Build and test results](https://github.com/novatsingh/namaktts/actions/runs/53110750520)
+[Desktop and Android checksums](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/SHA256SUMS.txt) · [Android screenshot](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/preview.png) · [0.7.1 build and test results](https://github.com/novatsingh/namaktts/actions/runs/53110750520)
 
 <p align="center"><img src="https://novatsingh.github.io/Namak/tts.png" width="260" alt="NamakTTS Android emulator screenshot from the 0.7.1 release test"></p>
 
@@ -59,16 +61,19 @@ The last argument selects an optional style. Choose natural, calm, happy, seriou
 
 </details>
 
-The package version is `0.7.1`. The optimized Linux engine retains its original `0.7.0` version.
+The hosted demo and its samples are deployed separately. Use the Linux package to try the 0.8.0 engine locally.
 
 ## Linux setup
 
+Use Python 3.11+, glibc 2.34+ and an x86-64-v3 CPU.
 
 The voice and pronunciation dictionary are included. Once you have the files, generation works offline without an API key or GPU.
 
 ```sh
 git clone --depth 1 https://github.com/novatsingh/namaktts.git
 cd namaktts
+sha256sum --check --quiet SHA256SUMS
+python3 namaktts.py --version
 python3 namaktts.py examples/hello.txt hello.wav
 ```
 
@@ -98,7 +103,9 @@ Use UTF-8 input. Break long documents into paragraphs and split outputs before t
 
 ![Warm throughput at one and four workers](docs/measurements.svg)
 
-The optimized CPU worker produced 130.955 seconds of audio per batch. The median warm rate was **1,418.2×** with one worker and **4,065.3×** with four. Each round renders the same 21 prompts. Startup and WAV writing are excluded. A single request on a phone or the hosted demo has different costs.
+NamakTTS 0.8.0 generated 130.955 seconds of audio per batch on an AMD EPYC 9V74. Across seven warm batches, median throughput reached **1,535.9×** with one worker, **5,103.1×** with four and **6,651.8×** with nine. Each round synthesized all 21 prompts. These Linux measurements exclude startup and WAV writing. Results vary with CPU load.
+
+The earlier [three-engine comparison](docs/comparison.md) used a separate timing method. The 0.8 voice reproduced the same audio on all 21 prompts after the port. The naturalness estimates were close, and no human preference study has been conducted.
 
 [Round times](docs/throughput.json) · [21 prompts](tests/21.txt) · [Check the voice](docs/quality.md)
 
@@ -108,9 +115,10 @@ The optimized CPU worker produced 130.955 seconds of audio per batch. The median
 make test
 python3 benchmark.py --jobs 1 --rounds 7
 python3 benchmark.py --jobs 4 --rounds 7
+python3 benchmark.py --jobs 9 --rounds 7
 ```
 
-This measures warm throughput across 21 short prompts. A single interactive request has different costs. [Testing and build instructions](docs/testing.md) describe the native dependencies, transfer controls and the original 0.7 comparison.
+This measures warm throughput across 21 short prompts. A single interactive request has different costs. [Testing and build instructions](docs/testing.md) describe the native dependencies, transfer controls and the 0.8 audio checks.
 
 ## How it works
 
@@ -123,7 +131,7 @@ flowchart LR
     E --> F[24 kHz WAV]
 ```
 
-Namak 0.19.0 compiles the paragraph and sentence planners and generates synthesis kernels. The worker adapts the Atlas English engine using Blood and C. Python coordinates the workers and writes PCM. This release preserves the existing voice weights.
+Namak 0.31.0 compiles the paragraph and sentence planners and generates synthesis kernels. The worker adapts the Atlas English engine using Blood and C. Python coordinates the workers and writes PCM. This release preserves the existing voice weights.
 
 See the [Apache 2.0 license](LICENSE), [notices](NOTICE), [Atlas credits](atlas/NOTICE), [Namak compiler license](namak/LICENSE) and [contribution guidelines](CONTRIBUTING.md).
 

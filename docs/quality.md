@@ -10,11 +10,11 @@ For a broader study, use the [21 prompts](../tests/21.txt), vary the order for e
 
 ## What we measured
 
-All nine WAVs contain distinct, non-silent 24 kHz mono PCM16 signals. None reached the two full-scale integer values. NamakSSR's AVX2 build returned the exact reference sentence for each style after 16 kHz conversion. This checks one synthetic sentence and one recognizer. Listeners should still judge naturalness and delivery themselves.
+All nine WAVs contain distinct, non-silent 24 kHz mono PCM16 signals. None reached the two full-scale integer values. The NovaASR 2.1 Parakeet reviewer returned the exact reference sentence for each style after 16 kHz conversion. This checks one synthetic sentence and one recognizer. Listeners should still judge naturalness and delivery themselves.
 
-[See all nine transcripts and signal checks](listening.json) · [Check identical PCM across releases](testing.md)
+[See all nine transcripts and signal checks](listening.json) · [Check the 0.8 port](testing.md)
 
-Run `python3 tests/listen.py` from the project root for the signal checks. To repeat the recognition test on a compatible x86-64-v3 Linux machine, install FFmpeg, clone [NamakSSR](https://github.com/novatsingh/NamakSSR) next to this checkout and run the following commands.
+Run `python3 tests/listen.py` from the project root for the signal checks. For a separate recognition check with NamakSSR on a compatible x86-64-v3 Linux machine, install FFmpeg, clone [NamakSSR](https://github.com/novatsingh/NamakSSR) next to this checkout and run the following commands.
 
 ```sh
 make -C ../NamakSSR setup

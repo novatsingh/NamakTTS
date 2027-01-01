@@ -20,3 +20,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert read(other)!=single
     assert subprocess.run(command[:-1]+[Path(tmp)/'bad.wav','--jobs','0'],capture_output=True).returncode!=0
     print('Passed default WAV, output protection, two workers, calm style, AVX2 and invalid job count.')
+
+# Regression tests for mixed empty and spoken requests and the bounded service.
+from namaktts import Pool, Worker, plan
+from service import Service
+assert subprocess.check_output([sys.executable,root/'namaktts.py','--version'],text=True).strip()=='NamakTTS '+(root/'VERSION').read_text().strip()
+items=plan(root/'tests/21.txt',True)
+assert len(items)==21
+with Worker() as w, Pool(2) as pool:
+    ref=[w.run(t) for t in items]
+    assert all(ref) and list(pool.ordered(items))==ref
+    assert list(pool.ordered([b' ',b'']*10+items[:2]))==[b'']*20+ref[:2]
+    assert list(pool.ordered([b' ',b'']))==[b'',b'']
+with Service(1) as svc:
+    assert [b for batch in svc.windows(items,limit=8) for b in batch]==ref
+    for limit in (0,257):
+        try:list(svc.windows(items,limit=limit))
+        except ValueError:pass
+        else:raise AssertionError('Out-of-range service window was accepted')
+print('Passed 21 streaming and batch comparisons, empty requests, window bounds and CLI version.')

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:510px;background:#f6f5ec;color:#183e35;font:17px/1.45 system-ui,sans-serif;padding:clamp(20px,6vh,60px) 24px}
+header{display:flex;gap:11px;align-items:center;font-weight:650;font-size:25px;letter-spacing:-.04em}
+h1{font:normal 2.25rem Georgia,serif;margin:26px 0 16px;letter-spacing:-.04em}
+section{background:#183e35;color:#fff;padding:22px 26px;border-radius:26px;margin-bottom:22px}
+strong{display:block;color:#dafa83;font-size:4.5rem;line-height:1.08;letter-spacing:-.05em}
+p{margin:12px 0 0}
+progress{display:block;width:100%;margin-top:24px;height:9px;appearance:none;border:0;background:#567065;border-radius:10px;overflow:hidden;accent-color:#dafa83}
+progress::-webkit-progress-bar{background:#567065}
+progress::-webkit-progress-value{background:#dafa83}
+button{display:block;margin-top:11px;min-height:56px;color:inherit;border:0;cursor:pointer;font:600 17px system-ui;width:100%;border-radius:18px;background:#e6ebdf;padding:12px}
+button.primary{background:#dafa83;margin-top:22px}
+button:hover{filter:brightness(.96)}
+button:active{transform:translateY(1px)}
+#error{color:#902300}
+</style>
+</head>
+<body>
+<header><svg width="36" height="36" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="12" fill="#183e35"/><path fill="#dafa83" d="M9 12Q17 12 23 17V37Q17 32 9 32ZM25 17Q31 12 39 12V32Q31 32 25 37Z"/></svg>__TITLE__</header>
+<main id="view" aria-live="polite"></main>
+<div id="error" role="alert"></div>
+</body></html>

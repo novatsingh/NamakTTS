@@ -44,6 +44,18 @@ static int ac;
 static char **av;
 static D *files;
 static void fail(const char *msg){fprintf(stderr,"error: %s\n",msg);exit(1);}
+static inline U namak_checked_add(U a,U b){
+    if(a>UINT64_MAX-b)fail("checked_add: u64 overflow");
+    return a+b;
+}
+static inline U namak_checked_sub(U a,U b){
+    if(a<b)fail("checked_sub: u64 overflow");
+    return a-b;
+}
+static inline U namak_checked_mul(U a,U b){
+    if(b && a>UINT64_MAX/b)fail("checked_mul: u64 overflow");
+    return a*b;
+}
 static const char *arg(U i){
     if(i>=(U)ac)fail("missing argument");
     return av[i];

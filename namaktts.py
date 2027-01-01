@@ -1,4 +1,4 @@
-"""NamakTTS 0.7. Local English WAV generation. Python standard library only."""
+"""NamakTTS 0.8. Local English WAV generation. Python standard library only."""
 import mmap, argparse,os,subprocess,struct,sys,tempfile,time,wave,threading,queue
 from concurrent.futures import ThreadPoolExecutor,Future
 from pathlib import Path
@@ -143,6 +143,8 @@ class Pool:
     def __init__(self,n,exe=NAMAKTTS,cores=None,avx2=False,bulk=True,style="natural",dictionary=None):
         if n<1 or n>16:raise ValueError('Choose 1 to 16 workers.')
         self.dispatch=bulk and Path(exe).resolve()==NAMAKTTS
+        self.shared_driver=(self.dispatch and cores is not None and n>=2 and len(cores)>=n
+                            and os.sched_getaffinity(0)=={cores[n-1]})
         self.pool=ThreadPoolExecutor(n)
         self.workers=[]
         try:
@@ -178,17 +180,28 @@ class Pool:
         q=deque(sorted((i for i,x in enumerate(jobs) if x),key=lambda i:self._estimate(jobs[i]),reverse=True))
         if not q:return out
         workers=self.workers[:len(q)]
+        # Empty utterances were returned above. Only real work can fill a slot.
+        pipeline=len(q)>=4*len(workers)
+        share=self.shared_driver and len(workers)==len(self.workers) and not pipeline
         waiting={w:deque() for w in workers}
         def issue(w,i):
             w.send(jobs[i])
             waiting[w].append(i)
         with ExitStack() as ctx, selectors.DefaultSelector() as poll:
             try:
+                # Acquire locks in stable order. On short, shared-core batches
+                # submit the driver's worker first to reduce scheduling delay.
                 for w in workers:
                     ctx.enter_context(w.lock)
                     poll.register(w.proc.stdout,selectors.EVENT_READ,w)
-                    issue(w,q.popleft())
-                if len(jobs)>=4*len(workers) and max(map(len,jobs))<=2048:
+                if share and len(q)>len(workers)+2:
+                    j=q[len(workers)+2]
+                    del q[len(workers)+2]
+                    issue(workers[-1],j)
+                    for w in workers[:-1]:issue(w,q.popleft())
+                else:
+                    for w in workers:issue(w,q.popleft())
+                if pipeline and max(map(len,jobs))<=2048:
                     for w in reversed(workers):
                         issue(w,q.popleft())
                 while poll.get_map():
@@ -196,9 +209,10 @@ class Pool:
                         w=key.data
                         i=waiting[w].popleft()
                         header=w.receive()
-                        if not waiting[w] and q:issue(w,q.popleft())
+                        if not waiting[w] and q:
+                            issue(w,q.pop() if share and w is workers[-1] else q.popleft())
                         out[i]=w.collect(header,transform)
-                        if len(jobs)>=4*len(workers) and q and len(waiting[w])<2 and len(q)>len(workers) and len(jobs[q[0]])<=2048:issue(w,q.popleft())
+                        if pipeline and q and len(waiting[w])<2 and len(q)>len(workers) and len(jobs[q[0]])<=2048:issue(w,q.popleft())
                         if not waiting[w]:poll.unregister(key.fileobj)
             except BaseException:
                 for w in workers:
@@ -256,8 +270,8 @@ class Pool:
     def __enter__(self):return self
     def __exit__(self,*args):self.close()
 def main():
-    a=argparse.ArgumentParser(description='NamakTTS 0.7 · Offline English speech')
-    a.add_argument('--version', action='version', version='NamakTTS 0.7.0')
+    a=argparse.ArgumentParser(description='NamakTTS 0.8 · Offline English speech')
+    a.add_argument('--version', action='version', version='NamakTTS 0.8.0')
     a.add_argument('text',type=Path)
     a.add_argument('output',type=Path)
     a.add_argument('--jobs',type=int,default=1,help='Independent sentence workers, 1–16')

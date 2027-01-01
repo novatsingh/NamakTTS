@@ -1,0 +1,6 @@
+fn u32le(data: bytes, i: u64) -> u64 {
+    return data[i] + 256 * data[i+1] + 65536 * data[i+2] + 16777216 * data[i+3];
+}
+fn u16le(data: bytes, i: u64) -> u64 {
+    return data[i] + 256 * data[i+1];
+}

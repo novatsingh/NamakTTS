@@ -6,7 +6,7 @@ d=Path('generated')
 shutil.copytree(up,d,dirs_exist_ok=True)
 cpu=d/'cpu'
 def write(path,s):
- path.write_text('// NamakTTS 0.7 modifications. See NOTICE and LICENSE.\n'+s)
+ path.write_text('// NamakTTS 0.8 modifications. See NOTICE and LICENSE.\n'+s)
 p=cpu/'product.blood'
 s=p.read_text().replace('out_step: u64) = "voca_mul32"','out_step: u64, relu: u64) = "voca_mul32"')
 i=s.index('fn times(rows:')
@@ -268,3 +268,12 @@ amend('sound.blood','    let pos = Dsp.source3(hz, glide, s.phase,','''    let s
         }
     }
     let pos = Dsp.source3(if skip7 { -hz } else { hz }, glide, s.phase,''')
+
+p=cpu/'x86.c'
+p.write_text(p.read_text()+'\n'+Path('namak/tensor/frames8.h.in').read_text())
+amend('package.blood','"namaktts_depth3"','"namaktts_depth3", "namaktts_frames8"')
+amend('product.blood','extern service Matrix {','''extern service Matrix {
+    fn frames8(rows: u64, @ptr x: [f32], @ptr w: [f32], @ptr b: [f32], @ptr mut out: [f32]) -> u64 = "namaktts_frames8"''')
+amend('student.blood','        norm_rows(s.y[0..rows * c], by.norm, mut s.t)','''        if Matrix.frames8(rows, s.y[0..rows * c], by.norm.w, by.norm.b, mut s.t) == 0 {
+            norm_rows(s.y[0..rows * c], by.norm, mut s.t)
+        }''')

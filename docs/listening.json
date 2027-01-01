@@ -4,49 +4,49 @@
     "afraid": {
       "seconds": 4.597,
       "full_scale_samples": 0,
-      "pcm_sha256": "d718ac143eb1f0a5ccf483b028b34c4aa9ecf39cff5c448e12812f898d87200f",
+      "pcm_sha256": "97ec141c1e5783413edea16accaeb97852e172b296a959bf1d5a313546420f44",
       "transcript": "The train leaves at seven in the morning. Please meet me at the station.",
       "exact": true
     },
     "angry": {
       "seconds": 4.597,
       "full_scale_samples": 0,
-      "pcm_sha256": "5fbf0aaef3b8980ef55207f900591b846e538ee015f2fe403248da2b337c397b",
+      "pcm_sha256": "f767fdedc9955d58a8e490ea5df41268fe228d9d81bdc417257f795b9609d9d0",
       "transcript": "The train leaves at seven in the morning. Please meet me at the station.",
       "exact": true
     },
     "calm": {
       "seconds": 4.597,
       "full_scale_samples": 0,
-      "pcm_sha256": "489fd7b6e8e05837c46ee8a353fc033b23f1bb8bdb29644adcd6640eea149257",
+      "pcm_sha256": "7faf42aab7946bfc7e202bb8ecbd766c4c1e1ede50d7792004249fb95159327d",
       "transcript": "The train leaves at seven in the morning. Please meet me at the station.",
       "exact": true
     },
     "disgusted": {
       "seconds": 4.597,
       "full_scale_samples": 0,
-      "pcm_sha256": "a81bf84b48922fff5fe030898b173b5b2129a87461051c6e01d2fb3332f54cbf",
+      "pcm_sha256": "691b3b191eba17575595a5af0d6d9ab66d1c56e5498c5e148aba0e7c42b08ecc",
       "transcript": "The train leaves at seven in the morning. Please meet me at the station.",
       "exact": true
     },
     "excited": {
       "seconds": 4.597,
       "full_scale_samples": 0,
-      "pcm_sha256": "c55b4caac6e668a18104bf9b0361ea4ab4a6460e8ac1cbb65f67c5ffc3b9ea2c",
+      "pcm_sha256": "b2799f373553492a245aba2e266263eab74eb7964765682478bac3833dc9ff5e",
       "transcript": "The train leaves at seven in the morning. Please meet me at the station.",
       "exact": true
     },
     "happy": {
       "seconds": 4.597,
       "full_scale_samples": 0,
-      "pcm_sha256": "308848b11a32a3929f39a0ee6c96f060ee3054eaa89ca91f67e151c78c94346a",
+      "pcm_sha256": "e5726a8c92eb938d5c01497c81e28a455544d2a4d9de24b5f16474368c72f6e9",
       "transcript": "The train leaves at seven in the morning. Please meet me at the station.",
       "exact": true
     },
     "natural": {
       "seconds": 4.597,
       "full_scale_samples": 0,
-      "pcm_sha256": "1cb068d29e486a1df8054c664ea574ad377f8d90e22330dad83ae9d0f0effd8d",
+      "pcm_sha256": "6588fa31c0cd41fd7ca75765d1050bea00716af7a0c87f65b2718df166af47a7",
       "transcript": "The train leaves at seven in the morning. Please meet me at the station.",
       "exact": true
     },
@@ -60,9 +60,10 @@
     "serious": {
       "seconds": 4.597,
       "full_scale_samples": 0,
-      "pcm_sha256": "70dfc7c14e33269b717137662dd83fb031ae1d2143c0cc7108a0f831f793b140",
+      "pcm_sha256": "acf201ec2ad56b5194375ee081d0d5f23060bd75c5f47bf75336485ceeb071e8",
       "transcript": "The train leaves at seven in the morning. Please meet me at the station.",
       "exact": true
     }
-  }
+  },
+  "recognizer": "NovaASR 2.1 Parakeet reviewer, 16 kHz mono input"
 }

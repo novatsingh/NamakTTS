@@ -1,5 +1,14 @@
-Download **NamakTTS-0.7.0.tar.gz** for the complete voice, command-line tools and examples. The three WAV files let you compare natural, calm and excited delivery before installing anything.
+## NamakTTS 0.8.0 for Linux x86-64
 
-Run `python3 namaktts.py examples/hello.txt first.wav` from the extracted folder. The packaged worker requires an x86-64-v3 Linux environment with Python 3.11+ and glibc 2.34+. Windows users can try a compatible Ubuntu installation in WSL2.
+Download **NamakTTS-0.8.0.tar.gz** for the offline engine, English model and nine sample recordings. Use Linux x86-64-v3, glibc 2.34+ and Python 3.11 or later.
 
-[Quick start](https://github.com/novatsingh/namaktts#quick-start) · [Browser demo](https://colab.research.google.com/github/novatsingh/namaktts/blob/main/demo.ipynb) · [Test results](https://github.com/novatsingh/namaktts/actions/runs/53109253717)
+```sh
+tar -xzf NamakTTS-0.8.0.tar.gz
+cd NamakTTS-0.8.0
+sha256sum --check --quiet SHA256SUMS
+python3 namaktts.py examples/hello.txt first.wav
+```
+
+This release uses Namak 0.31.0, adjusts the tone of voiced phrases and fixes batches containing many empty lines. The model weights are unchanged. The new worker reproduced all 21 reference recordings exactly on the test CPU.
+
+[Benchmark results](https://github.com/novatsingh/NamakTTS/blob/v0.8.0/docs/comparison.md) · [Windows, macOS and Android packages, version 0.7.1](https://github.com/novatsingh/NamakTTS/releases/tag/v0.7.1)

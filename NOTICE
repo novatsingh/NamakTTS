@@ -1,8 +1,9 @@
-NamakTTS 0.7.0 incorporates Atlas English voice data and engine sources.
+NamakTTS 0.8.0 incorporates Atlas English voice data and engine sources.
 The local modifications include CPU projections, render scheduling, paragraph
 and prosody planning, style controls, the PCM interface and a command-line client.
 The original Atlas engine in atlas/engine remains separate. The build adapts it
 in generated/ using src/prepare.py. The Namak compiler core is MIT licensed.
+This release changes voiced harmonic shaping, acoustic normalization and batch scheduling.
 The TTS voice backend, runtime changes and wrapper are distributed under Apache 2.0.
 
 The 65-point control measurements in src/takes.json and their compiled form derive from CREMA-D by H. Cao, D. G. Cooper, M. K. Keutmann, R. C. Gur, A. Nenkova and R. Verma, 2014. The six records are named in src/takes.json. Source https://github.com/CheyneyComputerScience/CREMA-D/tree/master/AudioWAV

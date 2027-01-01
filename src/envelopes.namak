@@ -1,4 +1,4 @@
-// NamakTTS 0.7. Compute interpolation curves and a delayed peak for the
+// NamakTTS 0.8. Compute interpolation curves and a delayed peak for the
 // transfer of a performance to the centre of a stressed syllable.
 fn main() {
     for i in 0..1025 {
@@ -18,5 +18,11 @@ fn main() {
         let k = 1024-i;
         let v = i*k/16;
         print(v*v);
+    }
+
+    // Interpolate the brighter opening and the quieter phrase end.
+    for i in 0..1025 {
+        let k = 1024-i;
+        print(6*i*(k/2)*(k/2));
     }
 }

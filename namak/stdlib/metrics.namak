@@ -1,0 +1,11 @@
+fn absolute_gap(x: u64, y: u64) -> u64 {
+    return max(x, y) - min(x, y);
+}
+fn energy_distance(left: bytes, right: bytes) -> u64 {
+    var sum = 0;
+    for i in 0..len(left) {
+        let gap = left[i] - right[i];
+        sum = sum + gap * gap;
+    }
+    return sum;
+}

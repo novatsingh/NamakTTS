@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 · Linux
+
+- Updated the embedded Namak compiler to 0.31.0. The English voice weights are unchanged.
+- Added a voiced onset envelope and a 128-channel AVX-512 normalization kernel with the existing fallback.
+- Fixed empty requests in mixed batches, adjusted scheduling when the driver shares a CPU and added bounded streaming batches through `service.Service`.
+- Refreshed the WAV examples, checksums and benchmark results. Windows, macOS and Android packages remain on 0.7.1.
+
 ## 0.7.1
 
 - Added standalone Windows x64 and universal macOS command-line packages with sample launchers.
