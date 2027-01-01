@@ -17,6 +17,7 @@ jobs:
         run: |
           test -f atlas/atlas_tts/data/weights.bin
           python3 -m py_compile namaktts.py pronunciation.py
+          python3 tests/listen.py
           if grep -qw avx2 /proc/cpuinfo; then
             make test
           else
