@@ -54,3 +54,43 @@ jobs:
           name: app-${{ matrix.target }}
           path: dist/*.zip
           if-no-files-found: error
+  android:
+    needs: objects
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v4
+        if: hashFiles('namaktts.py') != ''
+        with:
+          name: voice-objects
+          path: build/objects
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build and sign offline preview APK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          python3 native/build.py android
+      - name: Allow the emulator to use hardware acceleration
+        run: sudo chmod 666 /dev/kvm
+      - name: Test offline inference in the Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: python3 native/qa.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-android
+          path: dist/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: preview.png
