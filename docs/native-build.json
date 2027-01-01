@@ -1,6 +1,7 @@
 {
   "title": "NamakTTS",
-  "version": "0.8.1",
-  "commit": "e9a4bb4078a6d6068e613c4419912f6a9c9e7e9f",
-  "run": 53133730496
+  "version": "0.8.2",
+  "commit": "27be1aede9fd4489f02f359cc0b65122c82524e1",
+  "run": 53160821308,
+  "test_run": 53160821220
 }
