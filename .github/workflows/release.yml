@@ -1,0 +1,41 @@
+name: Publish release
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify files and run the example
+        run: |
+          sha256sum --quiet -c SHA256SUMS
+          make test
+      - name: Package versioned files
+        run: |
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          name="NamakTTS-$version"
+          out="$RUNNER_TEMP/assets"
+          folder="$RUNNER_TEMP/$name"
+          mkdir "$out" "$folder"
+          git archive HEAD | tar -x -C "$folder"
+          cp examples/*.wav "$out/"
+          tar -C "$RUNNER_TEMP" -czf "$out/$name.tar.gz" "$name"
+          (cd "$out" && sha256sum * > SHA256SUMS.txt)
+      - name: Create a new release without replacing existing tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat VERSION)
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version"; then
+            echo "Tag v$version already exists."
+            exit 1
+          fi
+          gh release create "v$version" "$RUNNER_TEMP"/assets/* --target "$GITHUB_SHA" --title "NamakTTS $version" --notes-file docs/release.md

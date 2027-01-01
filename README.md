@@ -1,7 +1,7 @@
 ![NamakTTS](docs/banner.svg)
 
 <p align="center"><strong>Turn English text into a 24 kHz WAV file with one voice and nine speaking styles.</strong></p>
-<p align="center"><a href="https://colab.research.google.com/github/novatsingh/namaktts/blob/main/demo.ipynb"><b>Open in Colab</b></a> · <a href="#quick-start">Quick start</a> · <a href="#listen">Listen</a> · <a href="docs/testing.md">Tests</a> · <a href="LICENSE">License</a></p>
+<p align="center"><a href="https://colab.research.google.com/github/novatsingh/namaktts/blob/main/demo.ipynb"><b>Open in Colab</b></a> · <a href="#quick-start">Quick start</a> · <a href="#listen">Listen</a> · <a href="docs/testing.md">Tests</a> · <a href="https://github.com/novatsingh/namaktts/releases">Downloads</a> · <a href="LICENSE">License</a></p>
 
 ## Listen
 
@@ -19,7 +19,7 @@ Compare the same sentence in three styles. Each link opens a WAV file.
 | macOS, Android or iPhone | [Open the notebook in Colab](https://colab.research.google.com/github/novatsingh/namaktts/blob/main/demo.ipynb) and run both cells on a hosted CPU. |
 | Linux PC or server | Run locally on an x86-64-v3 processor with Python 3.11+ and glibc 2.34+. |
 
-The packaged executables were tested on Debian 13. WSL2 and Colab need a compatible CPU and are unverified here. Colab runs on a remote machine. Keep private material on your own computer. This release has no native Windows, Mac or mobile app.
+The packaged voice passed [speech generation tests on Ubuntu 24.04](https://github.com/novatsingh/namaktts/actions/runs/53109253717) and local tests on Debian 13. WSL2 and Colab need a compatible CPU and are unverified here. Colab runs on a remote machine. Keep private material on your own computer. This release has no native Windows, Mac or mobile app.
 
 ## Quick start
 
