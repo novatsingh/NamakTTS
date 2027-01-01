@@ -1,0 +1,12 @@
+{
+  "cpu": "AMD EPYC 9V74 (shared)",
+  "platform": "Linux x86-64",
+  "prompts": "tests/21.txt",
+  "pcm_seconds_per_batch": 130.955,
+  "warmup_batches": 1,
+  "measure": "aggregate audio seconds / median warm batch seconds, excluding worker startup and WAV writing",
+  "batches": [
+    {"jobs":1, "seconds":[0.09049,0.09001,0.09181,0.09668,0.09234,0.09572,0.09714], "reported_speed":1418.2},
+    {"jobs":4, "seconds":[0.02623,0.04118,0.04216,0.04016,0.03221,0.02768,0.02679], "reported_speed":4065.3}
+  ]
+}
