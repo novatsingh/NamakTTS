@@ -1,4 +1,4 @@
-NamakTTS 0.8.0 incorporates Atlas English voice data and engine sources.
+NamakTTS 0.8.1 incorporates Atlas English voice data and engine sources.
 The local modifications include CPU projections, render scheduling, paragraph
 and prosody planning, style controls, the PCM interface and a command-line client.
 The original Atlas engine in atlas/engine remains separate. The build adapts it

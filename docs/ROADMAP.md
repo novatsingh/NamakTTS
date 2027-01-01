@@ -1,6 +1,6 @@
 # NamakTTS roadmap
 
-[Linux 0.8.0](release.md) · [Windows, macOS and Android 0.7.1](https://github.com/novatsingh/NamakTTS/releases/tag/v0.7.1) · [Open issues](https://github.com/novatsingh/NamakTTS/issues)
+[Linux 0.8.0](release.md) · [Windows, macOS and Android 0.8.1](https://github.com/novatsingh/NamakTTS/releases/tag/v0.8.1) · [Open issues](https://github.com/novatsingh/NamakTTS/issues)
 
 These are proposed next steps. Dates and release numbers are open.
 

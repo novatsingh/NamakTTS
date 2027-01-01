@@ -1,4 +1,4 @@
-<a href="https://novatsingh.github.io/Namak/#voice"><img src="docs/banner.svg" width="100%" alt="NamakTTS 0.8.0 · Give English text a voice."></a>
+<a href="https://novatsingh.github.io/Namak/#voice"><img src="docs/banner.svg" width="100%" alt="NamakTTS 0.8.1 · Give English text a voice."></a>
 
 <p align="center">
   <a href="https://github.com/novatsingh/NamakTTS/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/novatsingh/NamakTTS?style=flat-square&amp;labelColor=213b32&amp;color=287754"></a>
@@ -25,18 +25,18 @@ The live demo sends custom text to a public Hugging Face Space. Use the offline 
 
 **Linux 0.8.0** adds phrase shaping, faster acoustic normalization on supported CPUs and a fix for batches containing empty lines. [What changed](CHANGELOG.md) · [Release notes](docs/release.md)
 
-The Windows, macOS and Android downloads remain on **0.7.1**. These packages include the model and work offline without Python or an account.
+**Windows, macOS and Android 0.8.1** bring the 0.8 voice to all three platforms. These packages include the model and work offline without Python or an account.
 
 | Device | Download | First run |
 | --- | --- | --- |
-| Windows x64 | [Windows ZIP](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/NamakTTS-0.7.1-Windows-x64.zip) | Extract the entire folder and double-click `Start.cmd`. |
-| Mac with Apple Silicon or Intel | [Universal ZIP](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/NamakTTS-0.7.1-macOS-Universal.zip) | Extract the folder and open `Start.command`. |
-| Android 8+ · ARM64 or x86-64 | [Android APK](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/NamakTTS-0.7.1-Android.apk) | Install the preview, open NamakTTS and tap **Generate speech**. |
-| Linux x86-64-v3 | [Linux source and binaries](https://github.com/novatsingh/NamakTTS/archive/refs/heads/main.zip) | Follow the [Linux instructions](#linux-setup). |
+| Windows x64 | [Windows ZIP](https://github.com/novatsingh/NamakTTS/releases/download/v0.8.1/NamakTTS-0.8.1-Windows-x64.zip) | Extract the entire folder and double-click `Start.cmd`. |
+| Mac with Apple Silicon or Intel | [Universal ZIP](https://github.com/novatsingh/NamakTTS/releases/download/v0.8.1/NamakTTS-0.8.1-macOS-Universal.zip) | Extract the folder and open `Start.command`. |
+| Android 8+ · ARM64 or x86-64 | [Android APK](https://github.com/novatsingh/NamakTTS/releases/download/v0.8.1/NamakTTS-0.8.1-Android.apk) | Install the preview, open NamakTTS and tap **Generate speech**. |
+| Linux x86-64-v3 | [Linux 0.8.0 archive](https://github.com/novatsingh/NamakTTS/releases/download/v0.8.0/NamakTTS-0.8.0.tar.gz) | Follow the [Linux instructions](#linux-setup). |
 
-[Desktop and Android checksums](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/SHA256SUMS.txt) · [Android screenshot](https://github.com/novatsingh/namaktts/releases/download/v0.7.1/preview.png) · [0.7.1 build and test results](https://github.com/novatsingh/namaktts/actions/runs/53110750520)
+[Desktop and Android checksums](https://github.com/novatsingh/NamakTTS/releases/download/v0.8.1/SHA256SUMS.txt) · [Android screenshot](https://github.com/novatsingh/NamakTTS/releases/download/v0.8.1/preview.png) · [0.8.1 build and test results](https://github.com/novatsingh/NamakTTS/actions/runs/53133730496)
 
-<p align="center"><img src="https://novatsingh.github.io/Namak/tts.png" width="260" alt="NamakTTS Android emulator screenshot from the 0.7.1 release test"></p>
+<p align="center"><img src="https://github.com/novatsingh/NamakTTS/releases/download/v0.8.1/preview.png" width="260" alt="NamakTTS Android emulator screenshot from the 0.8.1 release test"></p>
 
 ### Use your own text
 
@@ -53,15 +53,15 @@ The last argument selects an optional style. Choose natural, calm, happy, seriou
 <details>
 <summary>Supported systems, signing and test coverage</summary>
 
-- Windows x64 and Apple Silicon macOS passed native sample tests. The Mac binary also includes an Intel slice. The minimum macOS target is 11.
-- The APK passed its sample test in an Android 15 x86-64 emulator. ARM64 is included. Physical Android devices and Intel Macs have not been tested.
+- Windows x64, Apple Silicon macOS and an Android 15 x86-64 emulator passed all 21 test scripts plus nine styles on the train announcement. The Mac binary also includes an Intel slice. The minimum macOS target is 11.
+- The APK also includes ARM64. Physical Android devices and Intel Macs have not been tested.
 - The Windows binary is unsigned. The Mac executable has an ad hoc signature and is not notarized. Your system may flag or block the download. Review the [source and build instructions](native/README.md) before using the preview.
-- This Android preview uses a temporary signing certificate. Save your results before uninstalling. An update signed with another certificate will require a fresh install.
+- This Android preview uses a new signing certificate. If you have 0.7.1, export any WAVs you want to keep before uninstalling the old preview and installing 0.8.1.
 - The desktop and Android builds use portable CPU code. Linux-specific options and benchmark numbers below apply to the optimized build. Colab runs remotely.
 
 </details>
 
-The hosted demo and its samples are deployed separately. Use the Linux package to try the 0.8.0 engine locally.
+Use [Namak Lab](https://novatsingh.github.io/Namak/#voice) to try a script online. Generated audio includes the engine version in the status line.
 
 ## Linux setup
 
@@ -105,7 +105,7 @@ Use UTF-8 input. Break long documents into paragraphs and split outputs before t
 
 NamakTTS 0.8.0 generated 130.955 seconds of audio per batch on an AMD EPYC 9V74. Across seven warm batches, median throughput reached **1,535.9×** with one worker, **5,103.1×** with four and **6,651.8×** with nine. Each round synthesized all 21 prompts. These Linux measurements exclude startup and WAV writing. Results vary with CPU load.
 
-The earlier [three-engine comparison](docs/comparison.md) used a separate timing method. The 0.8 voice reproduced the same audio on all 21 prompts after the port. The naturalness estimates were close, and no human preference study has been conducted.
+The earlier [three-engine comparison](docs/comparison.md) used a separate timing method. The Linux port reproduced the comparison audio on all 21 prompts. Portable builds can differ slightly in sample values. The naturalness estimates were close, and no human preference study has been conducted.
 
 [Round times](docs/throughput.json) · [21 prompts](tests/21.txt) · [Check the voice](docs/quality.md)
 

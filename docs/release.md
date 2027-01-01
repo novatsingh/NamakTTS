@@ -11,4 +11,4 @@ python3 namaktts.py examples/hello.txt first.wav
 
 This release uses Namak 0.31.0, adjusts the tone of voiced phrases and fixes batches containing many empty lines. The model weights are unchanged. The new worker reproduced all 21 reference recordings exactly on the test CPU.
 
-[Benchmark results](https://github.com/novatsingh/NamakTTS/blob/v0.8.0/docs/comparison.md) · [Windows, macOS and Android packages, version 0.7.1](https://github.com/novatsingh/NamakTTS/releases/tag/v0.7.1)
+[Benchmark results](https://github.com/novatsingh/NamakTTS/blob/v0.8.0/docs/comparison.md) · [Windows, macOS and Android packages, version 0.8.1](https://github.com/novatsingh/NamakTTS/releases/tag/v0.8.1)
